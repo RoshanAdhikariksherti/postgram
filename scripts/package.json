@@ -1,0 +1,14 @@
+{
+  "name": "postgram-test-scripts",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Test-account creation and demo-data seeding scripts for Postgram (live project + Firebase Emulator Suite).",
+  "type": "module",
+  "scripts": {
+    "seed": "node seed_test_data.mjs",
+    "create-account": "bash create_test_account.sh"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.1.0"
+  }
+}

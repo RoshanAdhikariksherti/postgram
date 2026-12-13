@@ -1,0 +1,56 @@
+{
+  "flutter": {
+    "platforms": {
+      "android": {
+        "default": {
+          "projectId": "postgram-51dc3",
+          "appId": "1:1056075905301:android:e71102868d1d1d71f5d11c",
+          "fileOutput": "android/app/google-services.json"
+        }
+      },
+      "dart": {
+        "lib/firebase_options.dart": {
+          "projectId": "postgram-51dc3",
+          "configurations": {
+            "android": "1:1056075905301:android:e71102868d1d1d71f5d11c",
+            "ios": "1:1056075905301:ios:74c943846f0fa0ebf5d11c",
+            "macos": "1:1056075905301:ios:74c943846f0fa0ebf5d11c",
+            "web": "1:1056075905301:web:987eeffcdeeab706f5d11c",
+            "windows": "1:1056075905301:web:3c79b1dfa5e7d297f5d11c"
+          }
+        }
+      }
+    }
+  },
+  "functions": {
+    "source": "functions"
+  },
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  },
+  "emulators": {
+    "singleProjectMode": true,
+    "auth": {
+      "port": 9099,
+      "host": "localhost"
+    },
+    "firestore": {
+      "port": 8081,
+      "host": "localhost"
+    },
+    "functions": {
+      "port": 5001,
+      "host": "localhost"
+    },
+    "ui": {
+      "enabled": true,
+      "port": 4000,
+      "host": "localhost"
+    },
+    "hub": {
+      "port": 4400,
+      "host": "localhost"
+    }
+  }
+}

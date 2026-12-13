@@ -1,0 +1,15 @@
+{
+  "name": "postgram-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Postgram REST backend: GIF search proxy and link previews",
+  "type": "module",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/server.js",
+    "test": "node --test --env-file-if-exists=.env \"test/*.test.js\""
+  }
+}

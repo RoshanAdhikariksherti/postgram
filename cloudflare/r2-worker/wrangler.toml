@@ -1,0 +1,20 @@
+name = "postgram-r2-media"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+# Bind your Cloudflare R2 bucket here after creating it in the Cloudflare dashboard:
+#   npx wrangler r2 bucket create postgram-media
+[[r2_buckets]]
+binding = "POSTGRAM_BUCKET"
+bucket_name = "postgram-media"
+
+[vars]
+# Your Firebase Project ID (used to verify Firebase Auth ID tokens)
+FIREBASE_PROJECT_ID = "postgram-51dc3"
+# Public base URL for serving media (replace with your custom CDN domain when ready)
+PUBLIC_CDN_BASE_URL = "https://cdn.postgram.app"
+# Maximum upload size in bytes (default: 500 MB for large videos)
+MAX_UPLOAD_BYTES = "524288000"
+
+# Set UPLOAD_SIGNING_SECRET via Wrangler secret (do not commit secrets):
+#   npx wrangler secret put UPLOAD_SIGNING_SECRET

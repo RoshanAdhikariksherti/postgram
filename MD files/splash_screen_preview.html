@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Postgram Splash Screen Preview</title>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #f0f0f0;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            padding: 20px;
+        }
+
+        .device-mockup {
+            width: 375px;
+            height: 812px;
+            background: #000;
+            border-radius: 40px;
+            padding: 8px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+            position: relative;
+        }
+
+        .device-mockup::before {
+            content: '';
+            position: absolute;
+            top: 8px;
+            left: 50%;
+            transform: translateX(-50%);
+            width: 140px;
+            height: 30px;
+            background: #000;
+            border-radius: 15px;
+        }
+
+        .screen {
+            width: 100%;
+            height: 100%;
+            background: #F5F3FC;
+            border-radius: 32px;
+            overflow: hidden;
+            position: relative;
+            display: flex;
+            flex-direction: column;
+        }
+
+        /* Light Theme - Default */
+        .screen.light {
+            background: #F5F3FC;
+        }
+
+        .screen.light .app-name {
+            color: #6425ED;
+        }
+
+        .screen.light .tagline {
+            color: rgba(23, 22, 29, 0.5);
+        }
+
+        .screen.light .loader {
+            border-color: #6425ED;
+        }
+
+        .screen.light .loader::after {
+            background: #6425ED;
+        }
+
+        /* Dark Theme */
+        .screen.dark {
+            background: #151426;
+        }
+
+        .screen.dark .app-name {
+            color: #FFFFFF;
+        }
+
+        .screen.dark .tagline {
+            color: rgba(255, 255, 255, 0.6);
+        }
+
+        .screen.dark .loader {
+            border-color: #8E54FF;
+        }
+
+        .screen.dark .loader::after {
+            background: #8E54FF;
+        }
+
+        .status-bar {
+            height: 44px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 0 20px;
+        }
+
+        .status-bar .time {
+            font-size: 15px;
+            font-weight: 600;
+            color: #000;
+        }
+
+        .status-bar .icons {
+            display: flex;
+            gap: 5px;
+        }
+
+        .status-bar .icon {
+            width: 18px;
+            height: 11px;
+            background: #000;
+            border-radius: 2px;
+        }
+
+        .content {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            padding: 0 20px;
+        }
+
+        .logo-container {
+            width: 170px;
+            height: 170px;
+            background: rgba(99, 37, 237, 0.05);
+            border-radius: 50%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            margin-bottom: 24px;
+        }
+
+        .logo {
+            width: 130px;
+            height: 130px;
+            position: relative;
+        }
+
+        .logo svg {
+            width: 100%;
+            height: 100%;
+        }
+
+        .app-name {
+            font-size: 36px;
+            font-weight: 700;
+            letter-spacing: -0.2px;
+            margin-bottom: 8px;
+        }
+
+        .tagline {
+            font-size: 16px;
+            font-weight: 400;
+            letter-spacing: 0.5px;
+            height: 20px;
+        }
+
+        .spacer {
+            flex: 1;
+            min-height: 100px;
+        }
+
+        .loader-container {
+            margin-bottom: 40px;
+        }
+
+        .loader {
+            width: 32px;
+            height: 32px;
+            border: 3px solid rgba(99, 37, 237, 0.1);
+            border-top-color: #6425ED;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+        }
+
+        .dark .loader {
+            border: 3px solid rgba(142, 84, 255, 0.1);
+        }
+
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+
+        .controls {
+            margin-top: 40px;
+            display: flex;
+            gap: 20px;
+            flex-wrap: wrap;
+            justify-content: center;
+        }
+
+        button {
+            padding: 12px 24px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-family: 'DM Sans', sans-serif;
+            font-weight: 500;
+            transition: all 0.2s;
+        }
+
+        .btn-primary {
+            background: #6425ED;
+            color: white;
+        }
+
+        .btn-primary:hover {
+            background: #551BCF;
+        }
+
+        .btn-secondary {
+            background: #f5f5f5;
+            color: #333;
+        }
+
+        .btn-secondary:hover {
+            background: #e0e0e0;
+        }
+
+        .info-panel {
+            margin-top: 40px;
+            padding: 20px;
+            background: white;
+            border-radius: 12px;
+            max-width: 600px;
+        }
+
+        .info-panel h2 {
+            font-size: 18px;
+            font-weight: 600;
+            margin-bottom: 12px;
+            color: #1a1a1a;
+        }
+
+        .info-panel .color-grid {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 12px;
+            margin-bottom: 16px;
+        }
+
+        .color-item {
+            padding: 12px;
+            border-radius: 8px;
+        }
+
+        .color-item .name {
+            font-size: 12px;
+            font-weight: 500;
+            margin-bottom: 4px;
+            color: #666;
+        }
+
+        .color-item .value {
+            font-size: 14px;
+            font-weight: 600;
+        }
+
+        @media (max-width: 480px) {
+            .device-mockup {
+                width: 100%;
+                max-width: 350px;
+                height: auto;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="device-mockup">
+            <div class="screen light" id="screen">
+                <div class="status-bar">
+                    <span class="time">9:41</span>
+                    <div class="icons">
+                        <div class="icon"></div>
+                        <div class="icon"></div>
+                        <div class="icon"></div>
+                    </div>
+                </div>
+                <div class="content">
+                    <div class="logo-container">
+                        <div class="logo">
+                            <svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+                                <defs>
+                                    <linearGradient id="birdGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+                                        <stop offset="0%" style="stop-color:#6425ED"/>
+                                        <stop offset="100%" style="stop-color:#8E54FF"/>
+                                    </linearGradient>
+                                </defs>
+                                <circle cx="100" cy="100" r="95" fill="none" stroke="url(#birdGradient)" stroke-width="1.5" stroke-opacity="0.15"/>
+                                <g>
+                                    <path d="M65 120 C75 100, 95 95, 115 105 C135 115, 145 130, 135 145 C125 160, 105 155, 95 140 C85 125, 75 120, 65 120 Z" fill="url(#birdGradient)"/>
+                                    <path d="M75 115 C80 100, 100 95, 120 100 C130 105, 125 115, 115 120 C105 125, 90 120, 75 115 Z" fill="url(#birdGradient)" opacity="0.8"/>
+                                    <path d="M115 105 C125 95, 140 100, 145 110 C150 120, 140 125, 130 120 C125 115, 120 110, 115 105 Z" fill="url(#birdGradient)"/>
+                                    <path d="M65 120 C55 125, 50 135, 55 145 C60 155, 70 150, 75 140 C80 130, 75 125, 65 120 Z" fill="url(#birdGradient)" opacity="0.7"/>
+                                </g>
+                                <path d="M85 105 C90 95, 105 90, 115 95 C120 100, 115 105, 105 110 C100 115, 90 110, 85 105 Z" fill="white" opacity="0.3"/>
+                            </svg>
+                        </div>
+                    </div>
+                    <h1 class="app-name">Postgram</h1>
+                    <p class="tagline">Connect • Share • Belong</p>
+                    <div class="spacer"></div>
+                    <div class="loader-container">
+                        <div class="loader"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="controls">
+            <button class="btn-primary" onclick="toggleTheme()">Toggle Dark Mode</button>
+            <button class="btn-secondary" onclick="location.reload()">Reset</button>
+        </div>
+
+        <div class="info-panel">
+            <h2>Postgram Official Brand Colors</h2>
+            <div class="color-grid">
+                <div class="color-item" style="background: #6425ED;">
+                    <div class="name">Primary Violet</div>
+                    <div class="value" style="color: white;">#6425ED</div>
+                </div>
+                <div class="color-item" style="background: #713BEE;">
+                    <div class="name">Secondary Violet</div>
+                    <div class="value" style="color: white;">#713BEE</div>
+                </div>
+                <div class="color-item" style="background: #8E54FF;">
+                    <div class="name">Accent Purple</div>
+                    <div class="value" style="color: white;">#8E54FF</div>
+                </div>
+                <div class="color-item" style="background: #151426;">
+                    <div class="name">Deep Dark</div>
+                    <div class="value" style="color: white;">#151426</div>
+                </div>
+                <div class="color-item" style="background: #F5F3FC;">
+                    <div class="name">Light Background</div>
+                    <div class="value">#F5F3FC</div>
+                </div>
+                <div class="color-item" style="background: #FFFFFF; border: 1px solid #ddd;">
+                    <div class="name">White Surface</div>
+                    <div class="value">#FFFFFF</div>
+                </div>
+            </div>
+            <p style="font-size: 13px; color: #666; margin-top: 12px;">
+                This is a live preview of the Postgram splash screen. Open this HTML file in a browser to see the design.
+            </p>
+        </div>
+    </div>
+
+    <script>
+        function toggleTheme() {
+            const screen = document.getElementById('screen');
+            const isLight = screen.classList.contains('light');
+
+            screen.classList.remove('light', 'dark');
+            screen.classList.add(isLight ? 'dark' : 'light');
+
+            // Update status bar for dark mode
+            const statusBar = screen.querySelector('.status-bar');
+            const time = statusBar.querySelector('.time');
+            const icons = statusBar.querySelectorAll('.icon');
+
+            if (isLight) {
+                time.style.color = '#fff';
+                icons.forEach(icon => icon.style.background = '#fff');
+            } else {
+                time.style.color = '#000';
+                icons.forEach(icon => icon.style.background = '#000');
+            }
+        }
+    </script>
+</body>
+</html>
