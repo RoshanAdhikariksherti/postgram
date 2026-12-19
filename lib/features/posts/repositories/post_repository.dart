@@ -4,7 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart' show XFile;
 import 'package:postgram/core/config/app_constants.dart';
 import 'package:postgram/core/services/storage/cloudinary_admin_client.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
 import 'package:postgram/core/services/storage/media_storage_service.dart';
+import 'package:postgram/features/creator/repositories/creator_stats_ledger.dart';
 import 'package:postgram/features/notifications/repositories/notification_repository.dart';
 import 'package:postgram/features/polls/models/poll_model.dart' as poll_models;
 import 'package:postgram/features/polls/repositories/poll_repository.dart';
@@ -72,23 +74,40 @@ class PostRepository {
     XFile? video,
     List<String> existingMediaUrls = const [],
     String? existingVideoUrl,
+    void Function(double progress)? onProgress,
   }) async {
     final mediaUrls = <String>[...existingMediaUrls];
     var videoUrl = existingVideoUrl;
     final stamp = DateTime.now().millisecondsSinceEpoch;
     final mediaStorage = MediaStorageService();
+    final totalUnits = images.length + (video != null ? 1 : 0);
+    var completedUnits = 0;
+
+    void report() =>
+        onProgress?.call(totalUnits == 0 ? 1.0 : completedUnits / totalUnits);
 
     for (var i = 0; i < images.length; i++) {
       final file = images[i];
       final bytes = await file.readAsBytes();
-      if (bytes.isEmpty) continue;
+      if (bytes.isEmpty) {
+        completedUnits++;
+        report();
+        continue;
+      }
       final extension = _extensionOf(file, fallback: 'jpg');
       final result = await mediaStorage.uploadImageBytes(
         bytes,
         folder: 'posts/$authorUid/images',
         fileName: '${stamp}_$i.$extension',
         contentType: _contentType(extension),
+        maxBytes: MediaSizeLimits.postMaxImageBytes,
+        onProgress: (fileProgress) => onProgress?.call(
+          (completedUnits + fileProgress.clamp(0.0, 1.0)) /
+              (totalUnits == 0 ? 1 : totalUnits),
+        ),
       );
+      completedUnits++;
+      report();
       mediaUrls.add(result.url);
     }
 
@@ -101,9 +120,16 @@ class PostRepository {
           folder: 'posts/$authorUid/videos',
           fileName: '$stamp.$extension',
           contentType: _contentType(extension),
+          maxBytes: MediaSizeLimits.postMaxVideoBytes,
+          onProgress: (fileProgress) => onProgress?.call(
+            (completedUnits + fileProgress.clamp(0.0, 1.0)) /
+                (totalUnits == 0 ? 1 : totalUnits),
+          ),
         );
         videoUrl = result.url;
       }
+      completedUnits++;
+      report();
     }
 
     return (mediaUrls: mediaUrls, videoUrl: videoUrl);
@@ -139,6 +165,7 @@ class PostRepository {
     String? groupId,
     DateTime? scheduledFor,
     bool notify = true,
+    void Function(double progress)? onProgress,
   }) async {
     final trimmedContent = content.trim();
     final hasMedia =
@@ -156,6 +183,7 @@ class PostRepository {
       video: video,
       existingMediaUrls: mediaUrls,
       existingVideoUrl: videoUrl,
+      onProgress: onProgress,
     );
 
     final normalizedHashtags = ComposerParser.normalizeHashtags([
@@ -229,6 +257,11 @@ class PostRepository {
         taggedUserIds: taggedUserIds,
         mentions: normalizedMentions,
       );
+      // Broadcast to followers so new posts (including polls) surface in
+      // their notifications. Best-effort; never blocks publishing.
+      if (groupId == null && (audience == 'public' || pollId != null)) {
+        await _notifyFollowersNewPost(post, isPoll: pollId != null);
+      }
     }
 
     return post;
@@ -287,6 +320,14 @@ class PostRepository {
         .collection(AppConstants.commentsCollection)
         .get();
     final batch = _firestore.batch();
+    // Archive this post's counters to the lifetime ledger BEFORE the doc is
+    // deleted, in the same batch, so its views/likes/comments/shares survive
+    // in Creator Studio.
+    batch.set(
+      CreatorStatsLedger.ref(_firestore, authorUid),
+      CreatorStatsLedger.postIncrements(data),
+      SetOptions(merge: true),
+    );
     for (final comment in comments.docs) {
       batch.delete(comment.reference);
     }
@@ -652,6 +693,39 @@ class PostRepository {
         );
   }
 
+  /// One page of a user's posts, newest first, for cursor pagination.
+  /// Returns the page, the cursor (last doc) and whether more remain. Uses the
+  /// same query shape (and therefore the same composite index) as
+  /// [streamSharedPostsByUser].
+  Future<ProfilePostsPage> getSharedPostsByUserPage(
+    String userId, {
+    int pageSize = 30,
+    DocumentSnapshot<Map<String, dynamic>>? before,
+  }) async {
+    if (userId.isEmpty) {
+      return const ProfilePostsPage(
+        posts: <PostModel>[],
+        cursor: null,
+        hasMore: false,
+      );
+    }
+    Query<Map<String, dynamic>> query = _visibleToCaller(
+      _posts.where('authorUid', isEqualTo: userId),
+      userId,
+    ).orderBy('createdAt', descending: true).limit(pageSize + 1);
+    if (before != null) query = query.startAfterDocument(before);
+    final snapshot = await query.get();
+    final hasMore = snapshot.docs.length > pageSize;
+    final docs = hasMore ? snapshot.docs.sublist(0, pageSize) : snapshot.docs;
+    return ProfilePostsPage(
+      posts: docs
+          .map((doc) => PostModel.fromMap(doc.data(), doc.id))
+          .toList(),
+      cursor: docs.isEmpty ? null : docs.last,
+      hasMore: hasMore,
+    );
+  }
+
   /// Live posts liked by [userId].
   Stream<List<PostModel>> streamLikedSharedPosts(
     String userId, {
@@ -1008,6 +1082,43 @@ class PostRepository {
     }
   }
 
+  /// Notifies the author's followers about a newly published post. Batched
+  /// fan-out, capped at 200 followers, fire-and-forget.
+  Future<void> _notifyFollowersNewPost(
+    PostModel post, {
+    required bool isPoll,
+  }) async {
+    try {
+      final followers = await _users
+          .doc(post.authorUid)
+          .collection('followers')
+          .limit(200)
+          .get();
+      await _notificationRepository.createNotifications(
+        followers.docs
+            .map((doc) => doc.id)
+            .where((uid) => uid.isNotEmpty && uid != post.authorUid)
+            .map(
+              (uid) => NotificationModel(
+                id: '',
+                targetUid: uid,
+                actorUid: post.authorUid,
+                actorUsername: post.authorUsername,
+                actorDisplayName: post.authorDisplayName,
+                actorPhotoUrl: post.authorPhotoUrl,
+                type: NotificationType.system,
+                postId: post.id,
+                targetPath: '/post/${post.id}',
+                previewText: isPoll ? 'shared a new poll' : 'shared a new post',
+                createdAt: DateTime.now(),
+              ),
+            ),
+      );
+    } catch (_) {
+      // Notification fan-out is best-effort.
+    }
+  }
+
   Future<void> _createNotification({
     required String targetUid,
     required String actorUid,
@@ -1084,4 +1195,18 @@ class PostRepositoryException implements Exception {
 
   @override
   String toString() => message;
+}
+
+/// One page of paginated profile posts (see
+/// [PostRepository.getSharedPostsByUserPage]).
+class ProfilePostsPage {
+  const ProfilePostsPage({
+    required this.posts,
+    required this.cursor,
+    required this.hasMore,
+  });
+
+  final List<PostModel> posts;
+  final DocumentSnapshot<Map<String, dynamic>>? cursor;
+  final bool hasMore;
 }

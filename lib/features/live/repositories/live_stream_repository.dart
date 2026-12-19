@@ -1,12 +1,35 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
+import 'package:postgram/core/config/app_constants.dart';
+import 'package:postgram/features/creator/repositories/creator_stats_ledger.dart';
 import 'package:postgram/features/live/models/live_stream_model.dart';
+import 'package:postgram/shared/models/notification_model.dart';
 
 final liveStreamRepositoryProvider = Provider<LiveStreamRepository>((ref) {
   return LiveStreamRepository(FirebaseFirestore.instance);
 });
+
+/// A single live viewer resolved from the WebRTC peer presence plus their
+/// public profile fields, used by the host's "watching" list.
+class LiveViewer {
+  final String uid;
+  final String displayName;
+  final String username;
+  final String photoUrl;
+
+  const LiveViewer({
+    required this.uid,
+    required this.displayName,
+    required this.username,
+    required this.photoUrl,
+  });
+}
 
 /// Real Firestore data layer for live streams:
 /// stream lifecycle (schedule / go live / end), discovery, viewer
@@ -38,6 +61,8 @@ class LiveStreamRepository {
     LiveStreamCategory category = LiveStreamCategory.forYou,
     bool isPrivate = false,
     bool allowGifts = true,
+    bool allowComments = true,
+    bool saveReplay = true,
     DateTime? scheduledStart,
     String visualEffectId = 'original',
   }) async {
@@ -58,6 +83,8 @@ class LiveStreamRepository {
       scheduledStart: scheduledStart,
       isPrivate: isPrivate,
       allowGifts: allowGifts,
+      allowComments: allowComments,
+      saveReplay: saveReplay,
       streamKey: doc.id,
       roomId: doc.id,
       visualEffectId: visualEffectId,
@@ -74,6 +101,101 @@ class LiveStreamRepository {
       'startedAt': now,
       'heartbeatAt': now,
     });
+  }
+
+  /// Notifies the host's followers that a live stream just started so they
+  /// can join in real time. Fans out one notification document per follower
+  /// (batched, capped). The Cloud Function `onNotificationCreated` turns each
+  /// of these into an FCM push, so followers are alerted even when the app is
+  /// closed. Fire-and-forget: any failure is swallowed so the broadcast never
+  /// depends on notifications.
+  ///
+  /// Uses [NotificationType.live] (distinct from [NotificationType.liveInvite],
+  /// which is a personal guest invite) so the push reads "X is live now".
+  Future<void> notifyFollowersLive({
+    required String hostUid,
+    required String hostUsername,
+    required String hostDisplayName,
+    String? hostPhotoUrl,
+    required String streamId,
+    int maxFollowers = 500,
+  }) async {
+    if (hostUid.isEmpty || streamId.isEmpty) return;
+    try {
+      final followers = await _firestore
+          .collection(AppConstants.usersCollection)
+          .doc(hostUid)
+          .collection('followers')
+          .limit(maxFollowers)
+          .get();
+      if (followers.docs.isEmpty) return;
+
+      final notifications =
+          _firestore.collection(AppConstants.notificationsCollection);
+      final now = DateTime.now().toIso8601String();
+      var batch = _firestore.batch();
+      var pending = 0;
+      for (final doc in followers.docs) {
+        final followerUid = doc.id;
+        if (followerUid.isEmpty || followerUid == hostUid) continue;
+        batch.set(notifications.doc(), {
+          'targetUid': followerUid,
+          'actorUid': hostUid,
+          'actorUsername': hostUsername,
+          'actorDisplayName': hostDisplayName,
+          'actorPhotoUrl': hostPhotoUrl,
+          'type': NotificationType.live.name,
+          'postId': streamId,
+          'previewText': 'is live now — join the stream',
+          'isRead': false,
+          'createdAt': now,
+        });
+        if (++pending >= 400) {
+          await batch.commit();
+          batch = _firestore.batch();
+          pending = 0;
+        }
+      }
+      if (pending > 0) await batch.commit();
+    } catch (error) {
+      debugPrint('Live follower notification fan-out failed: $error');
+    }
+  }
+
+  /// Asks the signaling server (`SIGNALING_URL`) to fan out an FCM push to the
+  /// host's followers so they are alerted even when the app is closed. Best
+  /// effort: any failure (server not deployed, offline) is logged, never
+  /// thrown, and does not affect the broadcast or the in-app notifications.
+  Future<void> sendLiveGoLivePush(String streamId) async {
+    final rawUrl = AppConstants.defaultSignalingUrl.trim();
+    if (rawUrl.isEmpty || streamId.isEmpty) return;
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null) return;
+      final token = await user.getIdToken();
+      // The signaling URL may be a ws(s):// endpoint; the REST call needs http(s).
+      final baseUrl = rawUrl
+          .replaceFirst('wss://', 'https://')
+          .replaceFirst('ws://', 'http://')
+          .replaceAll(RegExp(r'/+$'), '');
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/api/live/notify'),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode({'streamId': streamId}),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode >= 400) {
+        debugPrint(
+          'Live go-live push failed: ${response.statusCode} ${response.body}',
+        );
+      }
+    } catch (error) {
+      debugPrint('Live go-live push request failed: $error');
+    }
   }
 
   /// Host keep-alive. A live doc whose heartbeat is stale means the host
@@ -97,7 +219,59 @@ class LiveStreamRepository {
     });
   }
 
+  /// Host-side live settings applied mid-broadcast or at creation time.
+  Future<void> updateStreamSettings(
+    String streamId, {
+    bool? allowGifts,
+    bool? allowComments,
+  }) async {
+    await _streams.doc(streamId).update({
+      if (allowGifts != null) 'allowGifts': allowGifts,
+      if (allowComments != null) 'allowComments': allowComments,
+    });
+  }
+
+  /// Keep the highest concurrent viewer count for the stream summary.
+  Future<void> updatePeakViewers(String streamId, int viewers) async {
+    final ref = _streams.doc(streamId);
+    await _firestore.runTransaction((tx) async {
+      final doc = await tx.get(ref);
+      final current = (doc.data()?['peakViewers'] as int?) ?? 0;
+      if (viewers > current) {
+        tx.update(ref, {'peakViewers': viewers});
+      }
+    });
+  }
+
   Future<void> deleteStream(String streamId) async {
+    // Archive the stream's viewer totals and gift events/points to the
+    // lifetime ledger BEFORE the doc (and its gifts subcollection) is gone.
+    final snap = await _streams.doc(streamId).get();
+    if (snap.exists) {
+      final data = snap.data() ?? const <String, dynamic>{};
+      final hostUid = (data['hostUid'] ?? '').toString();
+      if (hostUid.isNotEmpty) {
+        var giftEvents = 0;
+        var giftPoints = 0;
+        try {
+          final gifts = await _streams.doc(streamId).collection('gifts').get();
+          for (final gift in gifts.docs) {
+            giftEvents += 1;
+            giftPoints += (gift.data()['points'] as num?)?.toInt() ?? 0;
+          }
+        } catch (e) {
+          debugPrint('deleteStream: gift archive skipped: $e');
+        }
+        await CreatorStatsLedger.ref(_firestore, hostUid).set(
+          CreatorStatsLedger.liveIncrements(
+            viewers: (data['viewerCount'] as num?)?.toInt() ?? 0,
+            giftEvents: giftEvents,
+            giftPoints: giftPoints,
+          ),
+          SetOptions(merge: true),
+        );
+      }
+    }
     await _streams.doc(streamId).delete();
   }
 
@@ -232,6 +406,59 @@ class LiveStreamRepository {
     return result.count ?? 0;
   }
 
+  /// New followers gained while the stream ran: the follow actions are stored
+  /// as `kind: 'follow'` chat events, so the aggregate is exact.
+  Future<int> countNewFollowers(String streamId) async {
+    final result = await _streams
+        .doc(streamId)
+        .collection(_chatSubcollection)
+        .where('kind', isEqualTo: 'follow')
+        .count()
+        .get();
+    return result.count ?? 0;
+  }
+
+  /// Total gift points sent to a stream (for the summary screen).
+  Future<int> sumGiftPoints(String streamId) async {
+    final snap = await _streams
+        .doc(streamId)
+        .collection(_giftsSubcollection)
+        .get();
+    var total = 0;
+    for (final doc in snap.docs) {
+      total += (doc.data()['points'] as int?) ?? 0;
+    }
+    return total;
+  }
+
+  /// Update a scheduled stream's go-live settings before broadcasting it.
+  Future<void> adoptScheduledStream(
+    String streamId, {
+    required String title,
+    required String description,
+    required LiveStreamCategory category,
+    bool allowGifts = true,
+    bool allowComments = true,
+    bool saveReplay = true,
+    String visualEffectId = 'original',
+  }) async {
+    final now = DateTime.now().toIso8601String();
+    await _streams.doc(streamId).update({
+      'title': title,
+      'description': description,
+      'category': category.name,
+      'allowGifts': allowGifts,
+      'allowComments': allowComments,
+      'saveReplay': saveReplay,
+      'visualEffectId': visualEffectId,
+      'status': LiveStreamStatus.live.name,
+      'startedAt': now,
+      'heartbeatAt': now,
+      'viewerCount': 0,
+      'peakViewers': 0,
+    });
+  }
+
   Future<Set<String>> getPendingGuestInviteIds(String streamId) async {
     final snapshot = await _streams
         .doc(streamId)
@@ -298,7 +525,7 @@ class LiveStreamRepository {
       'photoUrl': photoUrl,
       'text': text,
       'kind': kind,
-      'sentAt': DateTime.now().toIso8601String(),
+      'sentAt': FieldValue.serverTimestamp(),
     });
   }
 
@@ -308,6 +535,7 @@ class LiveStreamRepository {
         .doc(streamId)
         .collection(_chatSubcollection)
         .orderBy('sentAt', descending: true)
+        .limit(100)
         .snapshots()
         .map(
           (snap) => snap.docs.map((d) {
@@ -319,10 +547,53 @@ class LiveStreamRepository {
               photoUrl: data['photoUrl'],
               text: data['text'] ?? '',
               kind: data['kind'] as String? ?? 'message',
-              sentAt: DateTime.tryParse(data['sentAt'] ?? '') ?? DateTime.now(),
+              sentAt: _parseLiveSentAt(data['sentAt']),
             );
           }).toList(),
         );
+  }
+
+  /// Live presence: the viewers currently connected via the WebRTC peer docs,
+  /// resolved to their public profile fields. Only the host (and each viewer
+  /// for their own doc) can read `rtc_peers` per the Firestore rules.
+  Stream<List<LiveViewer>> streamViewers(String streamId) {
+    return _streams
+        .doc(streamId)
+        .collection('rtc_peers')
+        .snapshots()
+        .asyncMap((snap) async {
+          final uids = snap.docs.map((d) => d.id).toList();
+          if (uids.isEmpty) return const <LiveViewer>[];
+          final viewers = await Future.wait(
+            uids.map((uid) async {
+              try {
+                final doc = await _firestore
+                    .collection(AppConstants.usersCollection)
+                    .doc(uid)
+                    .get();
+                final data = doc.data() ?? const <String, dynamic>{};
+                return LiveViewer(
+                  uid: uid,
+                  displayName:
+                      (data['displayName'] ??
+                              data['username'] ??
+                              'User')
+                          .toString(),
+                  username: (data['username'] ?? '').toString(),
+                  photoUrl: (data['photoUrl'] ?? '').toString(),
+                );
+              } catch (_) {
+                return LiveViewer(
+                  uid: uid,
+                  displayName: 'User',
+                  username: '',
+                  photoUrl: '',
+                );
+              }
+            }),
+          );
+          return viewers;
+        });
   }
 
   /// Send a gift to everyone watching. The gift event and chat notice are
@@ -340,7 +611,9 @@ class LiveStreamRepository {
     final stream = _streams.doc(streamId);
     final gift = stream.collection(_giftsSubcollection).doc();
     final chat = stream.collection(_chatSubcollection).doc();
-    final sentAt = DateTime.now().toIso8601String();
+    // Use the server clock so every client (host + viewers) agrees on the same
+    // absolute instant. A client-generated local timestamp breaks the burst
+    // visibility window across devices/timezones and the gift never shows.
     final batch = _firestore.batch();
     batch.set(gift, {
       'userId': userId,
@@ -349,7 +622,7 @@ class LiveStreamRepository {
       'name': giftName,
       'emoji': emoji,
       'points': points,
-      'sentAt': sentAt,
+      'sentAt': FieldValue.serverTimestamp(),
     });
     batch.set(chat, {
       'userId': userId,
@@ -357,7 +630,7 @@ class LiveStreamRepository {
       'photoUrl': photoUrl,
       'text': 'sent $emoji $giftName ($points points)',
       'kind': 'gift',
-      'sentAt': sentAt,
+      'sentAt': FieldValue.serverTimestamp(),
     });
     await batch.commit();
   }
@@ -430,8 +703,22 @@ class LiveGiftEvent {
       name: data['name'] as String? ?? 'Gift',
       emoji: data['emoji'] as String? ?? '🎁',
       points: data['points'] as int? ?? 0,
-      sentAt:
-          DateTime.tryParse(data['sentAt'] as String? ?? '') ?? DateTime.now(),
+      sentAt: _parseLiveSentAt(data['sentAt']),
     );
   }
+}
+
+/// Parses a live gift/chat `sentAt` field into a [DateTime].
+///
+/// New writes use [FieldValue.serverTimestamp] (a Firestore [Timestamp]); older
+/// documents may still hold an ISO string. A still-pending server timestamp
+/// reads back as `null`, in which case we fall back to the local clock so the
+/// sender's own optimistic view keeps working.
+DateTime _parseLiveSentAt(Object? value) {
+  if (value is Timestamp) return value.toDate();
+  if (value is DateTime) return value;
+  if (value is String && value.isNotEmpty) {
+    return DateTime.tryParse(value) ?? DateTime.now();
+  }
+  return DateTime.now();
 }

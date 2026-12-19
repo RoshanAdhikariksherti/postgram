@@ -1,7 +1,10 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:postgram/features/creator/repositories/creator_stats_ledger.dart';
+import 'package:postgram/features/notifications/repositories/notification_repository.dart';
 import 'package:postgram/features/reels/models/reel_model.dart';
 import 'package:postgram/features/reels/models/reel_sound_model.dart';
+import 'package:postgram/shared/models/notification_model.dart';
 
 /// Reel Repository - Handles all data operations for reels
 class ReelRepository {
@@ -33,6 +36,144 @@ class ReelRepository {
     return userId;
   }
 
+  final NotificationRepository _notifications =
+      NotificationRepository(FirebaseFirestore.instance);
+
+  Map<String, dynamic>? _actorCache;
+
+  /// Current user's profile fields for notification rendering, fetched once.
+  Future<Map<String, dynamic>> _actorInfo() async {
+    final cached = _actorCache;
+    if (cached != null) return cached;
+    final uid = _currentUserId;
+    if (uid.isEmpty) return <String, dynamic>{};
+    try {
+      final doc = await _firestore.collection('users').doc(uid).get();
+      return _actorCache = doc.data() ?? <String, dynamic>{};
+    } catch (_) {
+      return <String, dynamic>{};
+    }
+  }
+
+  /// Writes a schema-correct notification doc (targetUid/actorUid/…) so it
+  /// renders in the unified notifications stream and supports markAllRead.
+  Future<void> _notify({
+    required String targetUid,
+    required NotificationType type,
+    required String previewText,
+    required String reelId,
+  }) async {
+    final uid = _currentUserId;
+    if (uid.isEmpty || targetUid.isEmpty || targetUid == uid) return;
+    final actor = await _actorInfo();
+    await _notifications.createNotification(
+      NotificationModel(
+        id: '',
+        targetUid: targetUid,
+        actorUid: uid,
+        actorUsername: (actor['username'] as String?) ?? '',
+        actorDisplayName: (actor['displayName'] as String?) ?? 'Someone',
+        actorPhotoUrl: actor['photoUrl'] as String?,
+        type: type,
+        postId: reelId,
+        targetPath: '/reels/$reelId',
+        previewText: previewText,
+        createdAt: DateTime.now(),
+      ),
+    );
+  }
+
+  /// Notifies a creator's followers that a new reel was published.
+  Future<void> _notifyFollowersNewReel(String userId, String reelId) async {
+    try {
+      final followers = await _firestore
+          .collection('users')
+          .doc(userId)
+          .collection('followers')
+          .limit(200)
+          .get();
+      final actor = await _actorInfo();
+      await _notifications.createNotifications(
+        followers.docs
+            .map((doc) => doc.id)
+            .where((followerUid) => followerUid.isNotEmpty)
+            .map(
+              (followerUid) => NotificationModel(
+                id: '',
+                targetUid: followerUid,
+                actorUid: userId,
+                actorUsername: (actor['username'] as String?) ?? '',
+                actorDisplayName:
+                    (actor['displayName'] as String?) ?? 'Someone',
+                actorPhotoUrl: actor['photoUrl'] as String?,
+                type: NotificationType.system,
+                postId: reelId,
+                targetPath: '/reels/$reelId',
+                previewText: 'shared a new reel',
+                createdAt: DateTime.now(),
+              ),
+            ),
+      );
+    } catch (_) {
+      // Notification fan-out is best-effort.
+    }
+  }
+
+  /// Records seconds the viewer spent on [reelId] by [creatorId].
+  ///
+  /// Increments the reel's aggregate watch seconds and upserts a per-user
+  /// engagement doc used by the personalized For You ranking.
+  Future<void> recordWatchTime(
+    String reelId,
+    String creatorId,
+    Duration watched,
+  ) async {
+    final seconds = watched.inSeconds;
+    if (seconds <= 0) return;
+    try {
+      final userId = _currentUserId;
+      await _firestore.collection(_reelsCollection).doc(reelId).update({
+        'watchSeconds': FieldValue.increment(seconds),
+      });
+      if (userId.isEmpty || creatorId.isEmpty) return;
+      await _firestore
+          .collection('users')
+          .doc(userId)
+          .collection('reel_engagements')
+          .doc(reelId)
+          .set({
+            'reelId': reelId,
+            'creatorId': creatorId,
+            'watchSeconds': FieldValue.increment(seconds),
+            'updatedAt': Timestamp.now(),
+          }, SetOptions(merge: true));
+    } catch (_) {
+      // Watch-time tracking must never break playback.
+    }
+  }
+
+  /// Creators the user recently engaged with (watched/liked their reels).
+  Future<Set<String>> getEngagedCreatorIds({int limit = 40}) async {
+    try {
+      final userId = _currentUserId;
+      if (userId.isEmpty) return const <String>{};
+      final snapshot = await _firestore
+          .collection('users')
+          .doc(userId)
+          .collection('reel_engagements')
+          .orderBy('updatedAt', descending: true)
+          .limit(limit)
+          .get();
+      return snapshot.docs
+          .map((doc) => doc.data()['creatorId'] as String?)
+          .whereType<String>()
+          .where((id) => id.trim().isNotEmpty)
+          .toSet();
+    } catch (_) {
+      return const <String>{};
+    }
+  }
+
   String generateReelId() => _firestore.collection(_reelsCollection).doc().id;
 
   // ===========================================================================
@@ -59,6 +200,8 @@ class ReelRepository {
     String? location,
     String privacySetting = 'public',
     String? coverImageUrl,
+    String? duetOfReelId,
+    String? replyToCommentId,
   }) async {
     try {
       final userId = _requireCurrentUserId();
@@ -85,6 +228,8 @@ class ReelRepository {
         location: location,
         privacySetting: privacySetting,
         coverImageUrl: coverImageUrl,
+        duetOfReelId: duetOfReelId,
+        replyToCommentId: replyToCommentId,
       );
 
       await _firestore
@@ -99,6 +244,11 @@ class ReelRepository {
         });
       } catch (_) {
         // User doc may not exist yet; reel was created successfully.
+      }
+
+      // Tell followers about the new reel (best-effort, never blocks upload).
+      if (isPublic && privacySetting == 'public') {
+        await _notifyFollowersNewReel(userId, id);
       }
 
       return reel;
@@ -116,15 +266,13 @@ class ReelRepository {
           .get();
       if (doc.exists) {
         final reel = ReelModel.fromFirestore(doc);
-        final creator = await _firestore
-            .collection('users')
-            .doc(reel.creatorId)
-            .get();
-        final withCreator = creator.exists
-            ? reel.copyWith(creator: ReelCreatorModel.fromFirestore(creator))
-            : reel;
-        final withViewerState = await _applyViewerState([withCreator]);
-        return withViewerState.first;
+        // Creator hydration and viewer like/save state are independent —
+        // resolve them in parallel instead of two serial round-trips.
+        final hydratedTask = _hydrateCreators([reel]);
+        final setsTask = _viewerStateSets([reel]);
+        final hydrated = await hydratedTask;
+        final sets = await setsTask;
+        return _applyViewerSets(hydrated, sets).first;
       }
       return null;
     } catch (e) {
@@ -186,26 +334,14 @@ class ReelRepository {
           );
         });
 
-      // Populate creator data
-      final reels = <ReelModel>[];
-      for (final doc in documents.take(limit)) {
-        final reel = ReelModel.fromFirestore(doc);
-        // Get creator
-        final creatorDoc = await _firestore
-            .collection('users')
-            .doc(reel.creatorId)
-            .get();
-        if (creatorDoc.exists) {
-          reels.add(
-            reel.copyWith(creator: ReelCreatorModel.fromFirestore(creatorDoc)),
-          );
-        } else {
-          reels.add(reel);
-        }
-      }
-
-      // Viewer like/save state is decorative; never fail the feed over it.
-      return _applyViewerState(reels).catchError((_) => reels);
+      // Populate creator data + viewer state in ONE parallel batch (both only
+      // depend on the raw reel docs, not on each other).
+      final reels = documents.take(limit).map(ReelModel.fromFirestore).toList();
+      final hydratedTask = _hydrateCreators(reels);
+      final setsTask = _viewerStateSets(reels).catchError(
+        (_) => const (<String>{}, <String>{}),
+      );
+      return _applyViewerSets(await hydratedTask, await setsTask);
     } on FirebaseException {
       // Composite index not deployed — fall back to user's own reels only.
       final userId = currentUserId;
@@ -246,29 +382,60 @@ class ReelRepository {
       }
 
       final snapshot = await query.get();
+      final reels = snapshot.docs
+          .map((doc) => ReelModel.fromFirestore(doc))
+          .toList();
 
-      final reels = <ReelModel>[];
-      for (final doc in snapshot.docs) {
-        final reel = ReelModel.fromFirestore(doc);
-        final creatorDoc = await _firestore
-            .collection('users')
-            .doc(reel.creatorId)
-            .get();
-        if (creatorDoc.exists) {
-          reels.add(
-            reel.copyWith(creator: ReelCreatorModel.fromFirestore(creatorDoc)),
-          );
-        } else {
-          reels.add(reel);
-        }
-      }
-
-      return _applyViewerState(reels).catchError((_) => reels);
+      // Creator hydration and viewer state resolved in parallel.
+      final hydratedTask = _hydrateCreators(reels);
+      final setsTask = _viewerStateSets(reels).catchError(
+        (_) => const (<String>{}, <String>{}),
+      );
+      return _applyViewerSets(await hydratedTask, await setsTask);
     } catch (e) {
       // Keep the public-feed failure visible; silently replacing it with the
       // current user's reels makes uploads from everyone else disappear.
       throw Exception('Failed to get public reels: $e');
     }
+  }
+
+  /// Fetches creator docs for [reels] in ONE parallel batch instead of one
+  /// sequential await per reel. This is the reels tab's main latency source:
+  /// 10 reels used to mean 10 serial Firestore round-trips.
+  Future<List<ReelModel>> _hydrateCreators(List<ReelModel> reels) async {
+    if (reels.isEmpty) return reels;
+    final creatorIds = reels
+        .map((reel) => reel.creatorId)
+        .where((id) => id.trim().isNotEmpty)
+        .toSet()
+        .toList();
+    if (creatorIds.isEmpty) return reels;
+    final creatorDocs = await Future.wait(
+      creatorIds.map(_getCreatorDoc),
+    );
+    final creators = <String, ReelCreatorModel>{};
+    for (final doc in creatorDocs) {
+      if (doc != null && doc.exists) {
+        creators[doc.id] = ReelCreatorModel.fromFirestore(doc);
+      }
+    }
+    return [
+      for (final reel in reels)
+        creators.containsKey(reel.creatorId)
+            ? reel.copyWith(creator: creators[reel.creatorId])
+            : reel,
+    ];
+  }
+
+  Future<DocumentSnapshot<Map<String, dynamic>>?> _getCreatorDoc(String id) {
+    return _firestore
+        .collection('users')
+        .doc(id)
+        .get()
+        .then(
+          (doc) => doc.exists ? doc : null,
+          onError: (_) => null,
+        );
   }
 
   Future<DocumentSnapshot<Map<String, dynamic>>?> _resolveCursor(
@@ -282,9 +449,14 @@ class ReelRepository {
     return snapshot.exists ? snapshot : null;
   }
 
-  Future<List<ReelModel>> _applyViewerState(List<ReelModel> reels) async {
+  /// Viewer like/save ids for [reels] (batched, user-scoped queries).
+  Future<(Set<String> likedIds, Set<String> savedIds)> _viewerStateSets(
+    List<ReelModel> reels,
+  ) async {
     final userId = currentUserId;
-    if (userId == null || userId.isEmpty || reels.isEmpty) return reels;
+    if (userId == null || userId.isEmpty || reels.isEmpty) {
+      return const (<String>{}, <String>{});
+    }
     final reelIds = reels.map((reel) => reel.id).toList();
     final results = await Future.wait([
       _firestore
@@ -306,14 +478,26 @@ class ReelRepository {
         .map((document) => document.data()['reelId'] as String?)
         .whereType<String>()
         .toSet();
+    return (likedIds, savedIds);
+  }
+
+  /// Copies the resolved like/save ids onto [reels].
+  List<ReelModel> _applyViewerSets(
+    List<ReelModel> reels,
+    (Set<String> likedIds, Set<String> savedIds) sets,
+  ) {
     return reels
         .map(
           (reel) => reel.copyWith(
-            isLiked: likedIds.contains(reel.id),
-            isSaved: savedIds.contains(reel.id),
+            isLiked: sets.$1.contains(reel.id),
+            isSaved: sets.$2.contains(reel.id),
           ),
         )
         .toList();
+  }
+
+  Future<List<ReelModel>> _applyViewerState(List<ReelModel> reels) async {
+    return _applyViewerSets(reels, await _viewerStateSets(reels));
   }
 
   /// Get reels from a specific user
@@ -348,7 +532,43 @@ class ReelRepository {
     }
   }
 
-  /// Get saved reels for current user
+  /// One page of a user's reels, newest first, for cursor pagination. Uses the
+  /// same query shape (and therefore the same composite index) as
+  /// [getUserReels]. Returns the page, the cursor (last doc) and hasMore.
+  Future<ReelsPage> getReelsPage(
+    String userId, {
+    int pageSize = 30,
+    DocumentSnapshot<Map<String, dynamic>>? before,
+  }) async {
+    if (userId.isEmpty) {
+      return const ReelsPage(
+        reels: <ReelModel>[],
+        cursor: null,
+        hasMore: false,
+      );
+    }
+    try {
+      Query<Map<String, dynamic>> query = _firestore
+          .collection(_reelsCollection)
+          .where('creatorId', isEqualTo: userId)
+          .orderBy('createdAt', descending: true)
+          .limit(pageSize + 1);
+      if (userId != currentUserId) {
+        query = query.where('isPublic', isEqualTo: true);
+      }
+      if (before != null) query = query.startAfterDocument(before);
+      final snapshot = await query.get();
+      final hasMore = snapshot.docs.length > pageSize;
+      final docs = hasMore ? snapshot.docs.sublist(0, pageSize) : snapshot.docs;
+      return ReelsPage(
+        reels: docs.map((doc) => ReelModel.fromFirestore(doc)).toList(),
+        cursor: docs.isEmpty ? null : docs.last,
+        hasMore: hasMore,
+      );
+    } catch (e) {
+      throw Exception('Failed to get user reels: $e');
+    }
+  }
   Future<List<ReelModel>> getSavedReels() async {
     try {
       final savesSnapshot = await _firestore
@@ -364,38 +584,19 @@ class ReelRepository {
 
       if (reelIds.isEmpty) return [];
 
-      final reels = <ReelModel>[];
-      for (final reelId in reelIds) {
-        try {
-          final doc = await _firestore
-              .collection(_reelsCollection)
-              .doc(reelId)
-              .get();
-          if (!doc.exists) continue;
-          final reel = ReelModel.fromFirestore(doc);
-          final creatorDoc = await _firestore
-              .collection('users')
-              .doc(reel.creatorId)
-              .get();
-          if (creatorDoc.exists) {
-            reels.add(
-              reel.copyWith(
-                creator: ReelCreatorModel.fromFirestore(creatorDoc),
-              ),
-            );
-          } else {
-            reels.add(reel);
-          }
-        } on FirebaseException catch (error) {
-          if (error.code != 'permission-denied') rethrow;
-        }
-      }
+      final fetched = await Future.wait(
+        reelIds.map(_getReelDocIfReadable),
+      );
+      final readable = fetched.whereType<DocumentSnapshot>().toList();
 
       // Sort by save order
       final savedReelIds = savesSnapshot.docs
           .map((doc) => doc['reelId'] as String)
           .toList();
 
+      final reels = await _hydrateCreators(
+        readable.map(ReelModel.fromFirestore).toList(),
+      );
       reels.sort(
         (a, b) =>
             savedReelIds.indexOf(a.id).compareTo(savedReelIds.indexOf(b.id)),
@@ -405,6 +606,26 @@ class ReelRepository {
     } catch (e) {
       throw Exception('Failed to get saved reels: $e');
     }
+  }
+
+  /// One saved-reel doc read that swallows permission-denied (a reel the user
+  /// can no longer read must not break the whole saved list).
+  Future<DocumentSnapshot<Map<String, dynamic>>?> _getReelDocIfReadable(
+    String reelId,
+  ) {
+    return _firestore
+        .collection(_reelsCollection)
+        .doc(reelId)
+        .get()
+        .then(
+          (doc) => doc.exists ? doc : null,
+          onError: (Object error) {
+            if (error is FirebaseException && error.code == 'permission-denied') {
+              return null;
+            }
+            throw error;
+          },
+        );
   }
 
   /// Update a reel
@@ -472,11 +693,23 @@ class ReelRepository {
 
       // Update user's reels count
       if (reelDoc.exists) {
-        final creatorId = (reelDoc.data() as Map)['creatorId'] as String? ?? '';
+        final reelData = reelDoc.data() as Map;
+        final creatorId = reelData['creatorId'] as String? ?? '';
         if (creatorId.isNotEmpty) {
           await _firestore.collection('users').doc(creatorId).update({
             'reelsCount': FieldValue.increment(-1),
           });
+          // Archive this reel's counters to the lifetime ledger so its
+          // views/likes/comments/shares survive deletion in Creator Studio.
+          await CreatorStatsLedger.ref(
+            _firestore,
+            creatorId,
+          ).set(
+            CreatorStatsLedger.reelIncrements(
+              Map<String, dynamic>.from(reelData),
+            ),
+            SetOptions(merge: true),
+          );
         }
       }
     } catch (e) {
@@ -561,16 +794,12 @@ class ReelRepository {
             .get();
         if (reelDoc.exists) {
           final creatorId = (reelDoc.data() as Map)['creatorId'] as String;
-          if (creatorId != _currentUserId) {
-            await _firestore.collection('notifications').add({
-              'userId': creatorId,
-              'fromUserId': _currentUserId,
-              'type': 'reel_like',
-              'reelId': reelId,
-              'isRead': false,
-              'createdAt': Timestamp.now(),
-            });
-          }
+          await _notify(
+            targetUid: creatorId,
+            type: NotificationType.like,
+            previewText: 'liked your reel',
+            reelId: reelId,
+          );
         }
 
         return true;
@@ -670,6 +899,22 @@ class ReelRepository {
   // REEL COMMENTS OPERATIONS
   // ===========================================================================
 
+  /// Links [commentId] to the newly posted [reelId] so the comment renders a
+  /// "video reply" chip that opens the reply reel.
+  Future<void> attachVideoReplyToComment(
+    String commentId,
+    String reelId,
+  ) async {
+    try {
+      await _firestore
+          .collection(_reelCommentsCollection)
+          .doc(commentId)
+          .update({'videoReplyReelId': reelId});
+    } catch (_) {
+      // The reply reel is already published; linking is best-effort.
+    }
+  }
+
   /// Add a comment to a reel
   Future<ReelCommentModel> addComment({
     required String reelId,
@@ -705,17 +950,12 @@ class ReelRepository {
           .get();
       if (reelDoc.exists) {
         final creatorId = (reelDoc.data() as Map)['creatorId'] as String;
-        if (creatorId != _currentUserId) {
-          await _firestore.collection('notifications').add({
-            'userId': creatorId,
-            'fromUserId': _currentUserId,
-            'type': 'reel_comment',
-            'reelId': reelId,
-            'commentId': commentId,
-            'isRead': false,
-            'createdAt': Timestamp.now(),
-          });
-        }
+        await _notify(
+          targetUid: creatorId,
+          type: NotificationType.comment,
+          previewText: 'commented on your reel',
+          reelId: reelId,
+        );
       }
 
       // If this is a reply, notify the parent comment author
@@ -727,18 +967,12 @@ class ReelRepository {
         if (parentCommentDoc.exists) {
           final parentUserId =
               (parentCommentDoc.data() as Map)['userId'] as String;
-          if (parentUserId != _currentUserId) {
-            await _firestore.collection('notifications').add({
-              'userId': parentUserId,
-              'fromUserId': _currentUserId,
-              'type': 'reel_comment_reply',
-              'reelId': reelId,
-              'commentId': commentId,
-              'parentCommentId': parentCommentId,
-              'isRead': false,
-              'createdAt': Timestamp.now(),
-            });
-          }
+          await _notify(
+            targetUid: parentUserId,
+            type: NotificationType.comment,
+            previewText: 'replied to your comment',
+            reelId: reelId,
+          );
         }
       }
 
@@ -910,23 +1144,9 @@ class ReelRepository {
           .limit(limit)
           .get();
 
-      final reels = <ReelModel>[];
-      for (final doc in snapshot.docs) {
-        final reel = ReelModel.fromFirestore(doc);
-        final creatorDoc = await _firestore
-            .collection('users')
-            .doc(reel.creatorId)
-            .get();
-        if (creatorDoc.exists) {
-          reels.add(
-            reel.copyWith(creator: ReelCreatorModel.fromFirestore(creatorDoc)),
-          );
-        } else {
-          reels.add(reel);
-        }
-      }
-
-      return reels;
+      return _hydrateCreators(
+        snapshot.docs.map(ReelModel.fromFirestore).toList(),
+      );
     } catch (e) {
       throw Exception('Failed to search reels: $e');
     }
@@ -946,21 +1166,9 @@ class ReelRepository {
           .limit(limit)
           .get();
 
-      final reels = <ReelModel>[];
-      for (final doc in snapshot.docs) {
-        final reel = ReelModel.fromFirestore(doc);
-        final creatorDoc = await _firestore
-            .collection('users')
-            .doc(reel.creatorId)
-            .get();
-        if (creatorDoc.exists) {
-          reels.add(
-            reel.copyWith(creator: ReelCreatorModel.fromFirestore(creatorDoc)),
-          );
-        } else {
-          reels.add(reel);
-        }
-      }
+      final reels = await _hydrateCreators(
+        snapshot.docs.map(ReelModel.fromFirestore).toList(),
+      );
 
       // Viewer like/save state is decorative; never fail the list over it.
       return _applyViewerState(reels).catchError((_) => reels);
@@ -1098,4 +1306,17 @@ class ReelRepository {
       'shares': FieldValue.increment(1),
     });
   }
+}
+
+/// One page of paginated user reels (see [ReelRepository.getReelsPage]).
+class ReelsPage {
+  const ReelsPage({
+    required this.reels,
+    required this.cursor,
+    required this.hasMore,
+  });
+
+  final List<ReelModel> reels;
+  final DocumentSnapshot<Map<String, dynamic>>? cursor;
+  final bool hasMore;
 }

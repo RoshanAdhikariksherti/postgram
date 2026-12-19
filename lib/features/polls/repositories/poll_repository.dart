@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:postgram/core/config/app_constants.dart';
+import 'package:postgram/features/creator/repositories/creator_stats_ledger.dart';
 import 'package:postgram/features/polls/models/poll_model.dart';
 import 'package:postgram/shared/models/post_model.dart' show PostModel;
 
@@ -54,6 +55,7 @@ class PollRepository {
           },
       ],
       'durationHours': duration.inHours,
+      'durationMinutes': duration.inMinutes,
       'createdAt': FieldValue.serverTimestamp(),
       'endsAt': Timestamp.fromDate(now.add(duration)),
       'totalVotes': 0,
@@ -116,6 +118,7 @@ class PollRepository {
           },
       ],
       'durationHours': duration.inHours,
+      'durationMinutes': duration.inMinutes,
       'createdAt': FieldValue.serverTimestamp(),
       'endsAt': Timestamp.fromDate(now.add(duration)),
       'totalVotes': 0,
@@ -204,7 +207,52 @@ class PollRepository {
 
   Future<void> closePoll(String pollId) => _polls.doc(pollId).update({
         'endsAt': Timestamp.fromDate(DateTime.now()),
+        'updatedAt': FieldValue.serverTimestamp(),
       });
+
+  Future<void> deletePoll(String pollId) async {
+    final uid = _uid;
+    if (uid.isEmpty) throw StateError('Sign in to delete a poll');
+    final pollRef = _polls.doc(pollId);
+    final snap = await pollRef.get();
+    if (!snap.exists) return;
+    final data = snap.data() ?? const <String, dynamic>{};
+    if ((data['userId'] ?? '').toString() != uid) {
+      throw StateError('You can only delete your own poll');
+    }
+    final postId = (data['postId'] ?? '').toString().trim();
+    final totalVotes = (data['totalVotes'] as num?)?.toInt() ?? 0;
+    final batch = _firestore.batch();
+    // Archive the poll's votes (and its backing post's counters) to the
+    // lifetime ledger so the stats survive deletion in Creator Studio.
+    final ledgerRef = CreatorStatsLedger.ref(_firestore, uid);
+    batch.set(
+      ledgerRef,
+      CreatorStatsLedger.pollIncrements(totalVotes),
+      SetOptions(merge: true),
+    );
+    batch.delete(pollRef);
+    if (postId.isNotEmpty) {
+      final postSnap = await _firestore
+          .collection(AppConstants.postsCollection)
+          .doc(postId)
+          .get();
+      if (postSnap.exists) {
+        batch.set(
+          ledgerRef,
+          CreatorStatsLedger.postIncrements(postSnap.data() ?? const {}),
+          SetOptions(merge: true),
+        );
+      }
+      batch.delete(_firestore.collection(AppConstants.postsCollection).doc(postId));
+      batch.set(
+        _firestore.collection(AppConstants.usersCollection).doc(uid),
+        {'postsCount': FieldValue.increment(-1)},
+        SetOptions(merge: true),
+      );
+    }
+    await batch.commit();
+  }
 
   PollModel _toModel(String id, Map<String, dynamic> data) {
     final createdAtRaw = data['createdAt'];
@@ -232,7 +280,9 @@ class PollRepository {
             isSelected: raw['id'] == myVote,
           ),
       ],
-      duration: Duration(hours: (data['durationHours'] as int?) ?? 24),
+      duration: (data['durationMinutes'] as int?) != null
+          ? Duration(minutes: data['durationMinutes'] as int)
+          : Duration(hours: (data['durationHours'] as int?) ?? 24),
       createdAt: createdAt,
       endsAt: endsAt,
       totalVotes: (data['totalVotes'] as int?) ?? 0,

@@ -353,7 +353,6 @@ class _CreatorStudioScreenState extends ConsumerState<CreatorStudioScreen> {
     final posts = metrics?.totalPosts ?? 0;
     final reels = metrics?.totalReels ?? 0;
     final likes = metrics?.totalLikes ?? 0;
-    final comments = metrics?.totalComments ?? 0;
     final stats = <_Stat>[
       _Stat(
         Icons.groups_outlined,
@@ -376,10 +375,51 @@ class _CreatorStudioScreenState extends ConsumerState<CreatorStudioScreen> {
         'Profile Visits',
         _fmt(metrics?.profileVisits ?? 0),
       ),
+      _Stat(
+        Icons.play_circle_outline_rounded,
+        'Total Views',
+        _fmt(metrics?.totalViews ?? 0),
+      ),
+      _Stat(
+        Icons.favorite_rounded,
+        'Likes + Loves',
+        '${_fmt(metrics?.totalLikes ?? 0)} + ${_fmt(metrics?.totalLoves ?? 0)}',
+      ),
+      _Stat(
+        Icons.chat_bubble_outline_rounded,
+        'Total Comments',
+        _fmt(metrics?.totalComments ?? 0),
+      ),
+      _Stat(
+        Icons.share_outlined,
+        'Total Shares',
+        _fmt(metrics?.totalShares ?? 0),
+      ),
+      _Stat(
+        Icons.card_giftcard_rounded,
+        'Live Gifts',
+        '${_fmt(metrics?.giftPoints ?? 0)} pts',
+      ),
+      _Stat(
+        Icons.how_to_vote_outlined,
+        'Poll Votes',
+        _fmt(metrics?.totalPollVotes ?? 0),
+      ),
+      _Stat(
+        Icons.live_tv_rounded,
+        'Live Streams',
+        _fmt(metrics?.totalLives ?? 0),
+      ),
+      _Stat(
+        Icons.groups_rounded,
+        'Live Viewers',
+        _fmt(metrics?.liveTotalViewers ?? 0),
+      ),
     ];
     final subtitle = metricsAsync.isLoading && metrics == null
         ? 'Loading metrics…'
-        : '$posts posts · $reels reels · ${_fmt(likes)} likes · ${_fmt(comments)} comments';
+        : '$posts posts · $reels reels · ${metrics?.totalPolls ?? 0} polls · '
+            '${_fmt(likes)} likes · ${_fmt(metrics?.totalViews ?? 0)} views';
 
     return Scaffold(
       backgroundColor: p.background,
@@ -408,6 +448,7 @@ class _CreatorStudioScreenState extends ConsumerState<CreatorStudioScreen> {
             const SizedBox(height: 14),
             _twoUp(stats, (s) => _statCard(context, s, days)),
             _growthCard(context, growth, reach, days),
+            _archivedCard(context, metrics),
             const SizedBox(height: 20),
             Text('Creator Tools', style: _titleStyle(p, size: 17)),
             const SizedBox(height: 6),
@@ -543,8 +584,109 @@ class _CreatorStudioScreenState extends ConsumerState<CreatorStudioScreen> {
     );
   }
 
-  Widget _growthCard(
-    BuildContext context,
+  /// "Archived (deleted) content" summary backed by the lifetime ledger
+  /// (`users/{uid}/creator_stats/lifetime`). Hidden until anything is deleted.
+  Widget _archivedCard(BuildContext context, CreatorDashboardMetrics? metrics) {
+    final p = context.palette;
+    final m = metrics;
+    final deletedPosts = m?.deletedPosts ?? 0;
+    final deletedReels = m?.deletedReels ?? 0;
+    final deletedPolls = m?.deletedPolls ?? 0;
+    final deletedLives = m?.deletedLives ?? 0;
+    final archivedViews = m?.archivedViews ?? 0;
+    final archivedLikes = m?.archivedLikes ?? 0;
+    final archivedComments = m?.archivedComments ?? 0;
+    final archivedShares = m?.archivedShares ?? 0;
+    final archivedPollVotes = m?.archivedPollVotes ?? 0;
+    final archivedGiftPoints = m?.archivedGiftPoints ?? 0;
+    final deletedItems =
+        deletedPosts + deletedReels + deletedPolls + deletedLives;
+    final archivedTotal = archivedViews +
+        archivedLikes +
+        archivedComments +
+        archivedShares +
+        archivedPollVotes +
+        archivedGiftPoints;
+    if (deletedItems == 0 && archivedTotal == 0) return const SizedBox.shrink();
+
+    final rows = <List<String>>[
+      if (deletedPosts > 0) ['Deleted posts', '$deletedPosts'],
+      if (deletedReels > 0) ['Deleted reels', '$deletedReels'],
+      if (deletedPolls > 0) ['Deleted polls', '$deletedPolls'],
+      if (deletedLives > 0) ['Deleted live streams', '$deletedLives'],
+      if (archivedViews > 0) ['Archived views', _fmt(archivedViews)],
+      if (archivedLikes > 0) ['Archived likes + loves', _fmt(archivedLikes)],
+      if (archivedComments > 0) ['Archived comments', _fmt(archivedComments)],
+      if (archivedShares > 0) ['Archived shares', _fmt(archivedShares)],
+      if (archivedPollVotes > 0)
+        ['Archived poll votes', _fmt(archivedPollVotes)],
+      if (archivedGiftPoints > 0)
+        ['Archived gift points', _fmt(archivedGiftPoints)],
+    ];
+
+    return Container(
+      margin: const EdgeInsets.only(top: 14),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+      decoration: _cardDecoration(p, radius: 18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const _IconBadge(
+                icon: Icons.archive_outlined,
+                size: 32,
+                iconSize: 16,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Archived (Deleted) Content',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: _titleStyle(p, size: 15),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Stats of deleted posts, reels, polls and lives are kept here '
+            'forever and included in your totals.',
+            style: _mutedStyle(p, size: 11.5),
+          ),
+          const SizedBox(height: 8),
+          for (final row in rows)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 7),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      row[0],
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: _mutedStyle(p, size: 12.5),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    row[1],
+                    style: TextStyle(
+                      color: p.textPrimary,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _growthCard(    BuildContext context,
     List<int> values,
     int total,
     int days,
@@ -695,9 +837,13 @@ class _CreatorAnalyticsScreenState
           const SizedBox(width: 4),
         ],
       ),
-      body: ListView(
-        padding: _pagePadding,
-        children: [
+      body: RefreshIndicator(
+        color: p.brand,
+        onRefresh: () async => ref.refresh(creatorDashboardProvider.future),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: _pagePadding,
+          children: [
           if (metricsAsync.isLoading && metrics == null) _loadingBar(p),
           if (metricsAsync.hasError && metrics == null) _errorNote(p),
           Container(
@@ -813,7 +959,104 @@ class _CreatorAnalyticsScreenState
               ],
             ),
           ),
+          const SizedBox(height: 18),
+          Text('Top Performing Content', style: _titleStyle(p)),
+          const SizedBox(height: 10),
+          if ((metrics?.topContent ?? const <CreatorContentItem>[]).isEmpty)
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: _cardDecoration(p),
+              child: Text(
+                'Publish posts or reels to see your top performing content.',
+                style: _mutedStyle(p, size: 12.5),
+              ),
+            )
+          else
+            for (final item in (metrics?.topContent ?? const <CreatorContentItem>[]).take(8))
+              _topContentTile(context, item),
         ],
+      ),
+      ),
+    );
+  }
+
+  Widget _topContentTile(BuildContext context, CreatorContentItem item) {
+    final p = context.palette;
+    final hasThumb = item.thumbnailUrl != null && item.thumbnailUrl!.isNotEmpty;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Material(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(15),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(15),
+          onTap: () => context.push(
+            item.type == 'Reel' ? '/reels' : '/post/${item.id}',
+          ),
+          child: Container(
+            padding: const EdgeInsets.all(12),
+            decoration: _cardDecoration(p, radius: 15),
+            child: Row(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: hasThumb
+                      ? Image.network(
+                          item.thumbnailUrl!,
+                          width: 48,
+                          height: 48,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => _IconBadge(
+                            icon: item.type == 'Reel'
+                                ? Icons.play_circle_outline_rounded
+                                : Icons.article_outlined,
+                            size: 48,
+                            iconSize: 22,
+                            solid: false,
+                            radius: 10,
+                          ),
+                        )
+                      : _IconBadge(
+                          icon: item.type == 'Reel'
+                              ? Icons.play_circle_outline_rounded
+                              : Icons.article_outlined,
+                          size: 48,
+                          iconSize: 22,
+                          solid: false,
+                          radius: 10,
+                        ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        item.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: p.textPrimary,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13.5,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        '${item.type} · ${_fmt(item.views)} views · ${_fmt(item.likes)} likes · ${_fmt(item.comments)} comments',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: _mutedStyle(p, size: 11.5),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Icon(Icons.chevron_right_rounded, color: p.textSecondary, size: 18),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -963,6 +1206,16 @@ class AudienceInsightsScreen extends ConsumerWidget {
       ['Content mix · reels', items == 0 ? '0%' : '${(reels * 100) ~/ items}%'],
       ['Total reach', _fmt(reach)],
       ['Engagement rate', _pct(engagement)],
+      ['Avg. reach / post', items == 0 ? '0' : _fmt(reach / items)],
+      [
+        'Avg. engagements / post',
+        items == 0
+            ? '0'
+            : _fmt(((metrics?.totalLikes ?? 0) +
+                    (metrics?.totalComments ?? 0) +
+                    (metrics?.totalReposts ?? 0)) /
+                items),
+      ],
       ['Profile visits', _fmt(visits)],
       ['Following', _fmt(following)],
     ];
@@ -970,9 +1223,13 @@ class AudienceInsightsScreen extends ConsumerWidget {
     return Scaffold(
       backgroundColor: p.background,
       appBar: _creatorAppBar(context, 'Audience Insights'),
-      body: ListView(
-        padding: _pagePadding,
-        children: [
+      body: RefreshIndicator(
+        color: p.brand,
+        onRefresh: () async => ref.refresh(creatorDashboardProvider.future),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: _pagePadding,
+          children: [
           if (metricsAsync.isLoading && metrics == null) _loadingBar(p),
           if (metricsAsync.hasError && metrics == null) _errorNote(p),
           Container(
@@ -1104,6 +1361,7 @@ class AudienceInsightsScreen extends ConsumerWidget {
             ],
           ),
         ],
+      ),
       ),
     );
   }
