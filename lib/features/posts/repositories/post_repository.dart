@@ -863,6 +863,11 @@ class PostRepository {
     required String ownerUid,
     required DateTime scheduledFor,
   }) async {
+    if (!scheduledFor.isAfter(DateTime.now())) {
+      throw const PostRepositoryException(
+        'Pick a time in the future to reschedule a post.',
+      );
+    }
     final snapshot = await _scheduled.doc(id).get();
     if (!snapshot.exists) return;
     if (snapshot.data()?['ownerUid'] != ownerUid) {
@@ -957,6 +962,13 @@ class PostRepository {
     var published = 0;
     for (final doc in snapshot.docs) {
       final data = doc.data();
+      // Archived entries must never auto-publish. Entries claimed by the
+      // server-side scheduler (status: 'publishing') are skipped so the
+      // client timer can never double-publish them.
+      final status = (data['status'] as String?) ?? 'pending';
+      if (status == 'archived' || status == 'publishing') {
+        continue;
+      }
       final payload = PostComposerSnapshot.fromMap(
         Map<String, dynamic>.from(data['payload'] as Map? ?? {}),
       );

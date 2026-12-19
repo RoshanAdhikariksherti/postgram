@@ -42,14 +42,22 @@ class ScheduledPostsRepository {
   }
 
   /// Scheduled posts whose time has not been reached yet.
+  ///
+  /// Archived entries are excluded so the Upcoming tab only shows entries
+  /// that will actually be published.
   Stream<List<PostModel>> getUpcomingPosts() {
     final now = DateTime.now();
-    return getScheduledPosts().map(
-      (posts) => posts
-          .where((post) =>
-              post.scheduledFor != null && post.scheduledFor!.isAfter(now))
-          .toList(),
-    );
+    final uid = _uid;
+    if (uid == null || uid.isEmpty) return Stream.value([]);
+    return _ref
+        .read(postRepositoryProvider)
+        .streamScheduledPosts(uid)
+        .map((posts) => posts
+            .where((scheduled) =>
+                scheduled.status == 'pending' &&
+                scheduled.scheduledFor.isAfter(now))
+            .map(_toPostModel)
+            .toList());
   }
 
   /// Scheduled posts the user archived.
@@ -162,8 +170,9 @@ class ScheduledPostsRepository {
     return PostModel(
       id: scheduled.id,
       authorUid: scheduled.ownerUid,
-      authorUsername: '',
-      authorDisplayName: '',
+      authorUsername: scheduled.ownerUsername,
+      authorDisplayName: scheduled.ownerDisplayName,
+      authorPhotoUrl: scheduled.ownerPhotoUrl,
       content: payload.content,
       mediaUrls: payload.mediaUrls,
       videoUrl: payload.videoUrl,

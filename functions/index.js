@@ -513,12 +513,14 @@ function buildSocialPush(notification, notificationId) {
     stringValue(notification.actorUsername).trim() || 'Someone';
   const preview = stringValue(notification.previewText).trim();
   const postId = stringValue(notification.postId);
+  const targetPath = stringValue(notification.targetPath);
   const base = {
     recipientUid: targetUid,
     senderUid: actorUid,
     senderDisplayName: actorName,
     senderPhotoUrl: stringValue(notification.actorPhotoUrl),
     notificationId,
+    ...(targetPath ? { targetPath } : {}),
   };
 
   switch (type) {
@@ -565,6 +567,31 @@ function buildSocialPush(notification, notificationId) {
         title: 'Live invitation',
         body: `${actorName} invited you to join a live broadcast.`,
         data: { ...base, type: 'liveInvite', targetId: postId },
+      };
+    case 'live':
+      if (!postId) return null;
+      return {
+        title: 'Live now',
+        body: `${actorName} is live now — tap to join the stream.`,
+        data: { ...base, type: 'live', targetId: postId },
+      };
+    case 'call':
+      if (!postId) return null;
+      return {
+        title: 'Missed call',
+        body: preview
+          ? `${actorName} ${preview}.`
+          : `${actorName} called you.`,
+        data: { ...base, type: 'call', targetId: postId },
+      };
+    case 'system':
+      // Client-side fan-out notifications (new post/reel for followers, shop
+      // and market order events). Push only when a safe in-app route exists.
+      if (!preview || !targetPath.startsWith('/')) return null;
+      return {
+        title: actorName,
+        body: preview,
+        data: { ...base, type: 'system', targetId: postId },
       };
     default:
       return null;
@@ -624,6 +651,63 @@ exports.onNewChatMessage = functions.firestore
     }
   });
 
+// Trigger FCM push when a call is started, so the callee's device rings even
+// with the app closed. Data matches the client's `incoming_call` contract
+// (/call/:callId with callerUid/callerName/isVideo/isIncoming extras).
+exports.onIncomingCall = functions.firestore
+  .document('calls/{callId}')
+  .onCreate(async (snapshot, context) => {
+    const call = snapshot.data() || {};
+    const callerUid = stringValue(call.callerUid);
+    if (!callerUid) return;
+
+    const isGroup = call.isGroupCall === true;
+    const calleeUid = stringValue(call.calleeUid);
+    const recipients = new Set(
+      isGroup
+        ? (Array.isArray(call.participantUids) ? call.participantUids : [])
+            .filter((uid) => typeof uid === 'string' && uid && uid !== callerUid)
+        : [calleeUid].filter((uid) => uid && uid !== callerUid),
+    );
+    if (recipients.size === 0) return;
+
+    const callerName = stringValue(call.callerName).trim() || 'Someone';
+    const isVideo = call.type === 'video' || call.type === true;
+    const callId = context.params.callId;
+
+    for (const recipientUid of recipients) {
+      if (!(await pushCategoryEnabled(recipientUid, 'Calls'))) continue;
+      const fcmToken = await fcmTokenFor(recipientUid);
+      if (!fcmToken) continue;
+
+      await sendPushToToken(fcmToken, {
+        notification: {
+          title: `${callerName} is calling`,
+          body: isVideo ? 'Incoming video call' : 'Incoming voice call',
+        },
+        android: {
+          notification: { sound: 'default', priority: 'high' },
+          priority: 'high',
+        },
+        apns: {
+          payload: { aps: { sound: 'default' } },
+        },
+        data: {
+          type: 'incoming_call',
+          targetId: callId,
+          callerUid,
+          callerName,
+          callerPhotoUrl: stringValue(call.callerPhoto),
+          isVideo: String(isVideo),
+          // Only a direct callee gets the auto-accept incoming screen; group
+          // members join passively.
+          isIncoming: String(recipientUid === calleeUid),
+          recipientUid,
+        },
+      }, recipientUid);
+    }
+  });
+
 // Trigger FCM push for social notifications (follow / like / comment /
 // repost / mention) written by the Flutter client into `notifications`.
 // The in-app list already streams this collection; this adds the push alert
@@ -650,8 +734,15 @@ exports.onNotificationCreated = functions.firestore
       repost: 'Reposts',
       mention: 'Mentions',
       liveInvite: 'Live Streams',
+      live: 'Live Streams',
+      call: 'Calls',
     };
-    const category = categoryByType[push.data.type];
+    let category = categoryByType[push.data.type];
+    if (push.data.type === 'system') {
+      const path = stringValue(push.data.targetPath);
+      if (path.startsWith('/messaging')) category = 'Direct Messages';
+      else if (path.startsWith('/calls')) category = 'Calls';
+    }
     if (category && !(await pushCategoryEnabled(push.data.recipientUid, category))) return;
 
     const fcmToken = await fcmTokenFor(push.data.recipientUid);
@@ -681,16 +772,198 @@ exports.cleanupExpiredStories = functions.pubsub
 
       const batch = db.batch();
       expiredSnap.docs.forEach((doc) => {
-        batch.set(db.collection('story_archive').doc(doc.id), {
-          ...doc.data(),
-          archivedAt: admin.firestore.FieldValue.serverTimestamp(),
-        }, { merge: true });
+        const data = doc.data();
+        // Honour the author's "save to archive" preference: archive when true
+        // (or unset, for backward compatibility), otherwise just delete.
+        if (data.saveToArchive !== false) {
+          batch.set(
+            db.collection('story_archive').doc(doc.id),
+            {
+              ...data,
+              saveToArchive: true,
+              archivedAt: admin.firestore.FieldValue.serverTimestamp(),
+            },
+            { merge: true }
+          );
+        }
         batch.delete(doc.ref);
       });
       await batch.commit();
       archivedCount += expiredSnap.size;
     }
     console.log(`Archived ${archivedCount} expired stories.`);
+  });
+
+// Scheduled Posts Publisher (runs every minute).
+// Mirrors the client-side publishDueScheduledPosts so scheduled posts are
+// published even when the user's app is closed. The Admin SDK bypasses
+// Firestore rules. Entries are claimed (status: 'publishing') atomically so
+// the client timer can never double-publish the same entry; a claim older
+// than 10 minutes is treated as stale and retried.
+exports.publishDueScheduledPosts = functions.pubsub
+  .schedule('every 1 minutes')
+  .onRun(async (context) => {
+    const db = admin.firestore();
+    const now = new Date();
+    const dueSnap = await db
+      .collection('scheduled_posts')
+      .where('scheduledFor', '<=', now.toISOString())
+      .limit(200)
+      .get();
+    if (dueSnap.empty) return;
+
+    const STALE_CLAIM_MS = 10 * 60 * 1000;
+    let published = 0;
+    for (const doc of dueSnap.docs) {
+      const data = doc.data();
+
+      // Claim the entry atomically so the client timer cannot double-publish.
+      const claimed = await db.runTransaction(async (tx) => {
+        const fresh = await tx.get(doc.ref);
+        if (!fresh.exists) return false;
+        const freshData = fresh.data();
+        const status = freshData.status || 'pending';
+        if (status === 'archived') return false;
+        if (status === 'publishing') {
+          const claimedFor = Date.parse(freshData.claimedAt || '') || 0;
+          if (now.getTime() - claimedFor < STALE_CLAIM_MS) return false;
+        }
+        tx.update(doc.ref, {
+          status: 'publishing',
+          claimedAt: now.toISOString(),
+        });
+        return true;
+      });
+      if (!claimed) continue;
+
+      const payload = data.payload || {};
+      const mediaUrls = Array.isArray(payload.mediaUrls) ? payload.mediaUrls : [];
+      const videoUrl = typeof payload.videoUrl === 'string' ? payload.videoUrl : null;
+      const content = typeof payload.content === 'string' ? payload.content.trim() : '';
+      if (!content && mediaUrls.length === 0 && !videoUrl) {
+        await doc.ref.delete();
+        continue;
+      }
+
+      const hashtags = Array.isArray(payload.hashtags) ? payload.hashtags : [];
+      const mentions = Array.isArray(payload.mentions) ? payload.mentions : [];
+
+      // Poll document is created first so the post can point at it.
+      let pollId = null;
+      let pollOptions = null;
+      let pollQuestion = null;
+      const pollDraft =
+        payload.poll && typeof payload.poll.question === 'string'
+          ? payload.poll
+          : null;
+      if (pollDraft) {
+        const cleaned = (Array.isArray(pollDraft.options) ? pollDraft.options : [])
+          .map((option) => String(option).trim())
+          .filter((option) => option.length > 0);
+        if (pollDraft.question.trim() && cleaned.length >= 2) {
+          const pollRef = db.collection('polls').doc();
+          pollId = pollRef.id;
+          pollQuestion = pollDraft.question.trim();
+          pollOptions = cleaned.map((text, i) => ({ id: 'option_' + i, text }));
+          const durationHours = Number(pollDraft.durationHours) || 24;
+          await pollRef.set({
+            userId: data.ownerUid,
+            username: data.ownerDisplayName || '',
+            userAvatar: data.ownerPhotoUrl || null,
+            question: pollQuestion,
+            options: cleaned.map((text, i) => ({
+              id: 'option_' + i,
+              text,
+              emoji: null,
+              voteCount: 0,
+            })),
+            durationHours,
+            durationMinutes: durationHours * 60,
+            createdAt: admin.firestore.FieldValue.serverTimestamp(),
+            endsAt: new Date(Date.now() + durationHours * 3600 * 1000),
+            totalVotes: 0,
+            visibility: (pollDraft.visibility || 'public') === 'private' ? 'private' : 'public',
+            voters: {},
+          });
+        }
+      }
+
+      const postRef = db.collection('posts').doc();
+      const isoNow = now.toISOString();
+      const batch = db.batch();
+      batch.set(postRef, {
+        id: postRef.id,
+        authorUid: data.ownerUid,
+        authorUsername: data.ownerUsername || '',
+        authorDisplayName: data.ownerDisplayName || '',
+        authorPhotoUrl: data.ownerPhotoUrl || null,
+        authorIsVerified: false,
+        content,
+        spoilerText: payload.spoilerText || null,
+        isSensitive: Boolean(payload.isSensitive),
+        mediaUrls,
+        videoUrl,
+        pollOptions,
+        pollId,
+        pollQuestion,
+        hashtags,
+        mentions,
+        taggedUserIds: Array.isArray(payload.taggedUserIds) ? payload.taggedUserIds : null,
+        taggedUsernames: null,
+        location: payload.location || null,
+        isDraft: false,
+        scheduledFor: data.scheduledFor || null,
+        audience: payload.audience || 'public',
+        originalPostId: null,
+        groupId: null,
+        likesCount: 0,
+        commentsCount: 0,
+        repostsCount: 0,
+        viewsCount: 0,
+        saveCount: 0,
+        isPinned: false,
+        likedByUids: [],
+        repostedByUids: [],
+        createdAt: isoNow,
+        updatedAt: isoNow,
+        publishedByScheduler: true,
+      });
+      batch.set(
+        db.collection('users').doc(data.ownerUid),
+        {
+          postsCount: admin.firestore.FieldValue.increment(1),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+      if (pollId) {
+        batch.set(
+          db.collection('polls').doc(pollId),
+          { postId: postRef.id },
+          { merge: true }
+        );
+      }
+      batch.delete(doc.ref);
+      await batch.commit();
+      published++;
+
+      // Hashtag counters (mirrors the client's _syncHashtagCounters).
+      for (const hashtag of hashtags) {
+        const normalized = String(hashtag).trim().toLowerCase();
+        if (!normalized) continue;
+        await db.collection('hashtags').doc(normalized).set(
+          {
+            name: normalized,
+            postCount: admin.firestore.FieldValue.increment(1),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+      }
+    }
+    if (published > 0) {
+      console.log(`Scheduler published ${published} scheduled posts.`);
+    }
   });
 
 // Email verification OTP (see emailVerification.js)

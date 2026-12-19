@@ -180,6 +180,9 @@ class ScheduledPost {
   final PostComposerSnapshot payload;
   final DateTime createdAt;
   final String status;
+  final String ownerUsername;
+  final String ownerDisplayName;
+  final String? ownerPhotoUrl;
 
   const ScheduledPost({
     required this.id,
@@ -188,6 +191,9 @@ class ScheduledPost {
     required this.payload,
     required this.createdAt,
     this.status = 'pending',
+    this.ownerUsername = '',
+    this.ownerDisplayName = '',
+    this.ownerPhotoUrl,
   });
 
   bool get isDue => !scheduledFor.isAfter(DateTime.now());
@@ -200,6 +206,9 @@ class ScheduledPost {
         'payload': payload.toMap(),
         'createdAt': createdAt.toUtc().toIso8601String(),
         'status': status,
+        'ownerUsername': ownerUsername,
+        'ownerDisplayName': ownerDisplayName,
+        'ownerPhotoUrl': ownerPhotoUrl,
       };
 
   factory ScheduledPost.fromMap(Map<String, dynamic> map, String id) {
@@ -217,6 +226,9 @@ class ScheduledPost {
       createdAt: DateTime.tryParse(rawCreated?.toString() ?? '') ??
           DateTime.now(),
       status: (map['status'] as String?) ?? 'pending',
+      ownerUsername: (map['ownerUsername'] as String?) ?? '',
+      ownerDisplayName: (map['ownerDisplayName'] as String?) ?? '',
+      ownerPhotoUrl: map['ownerPhotoUrl'] as String?,
     );
   }
 }

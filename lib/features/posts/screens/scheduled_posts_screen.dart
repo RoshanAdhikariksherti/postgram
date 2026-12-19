@@ -191,13 +191,16 @@ class _ScheduledPostsScreenState extends ConsumerState<ScheduledPostsScreen> {
 
     // Add weekday headers
     final weekdayWidgets = weekdays.map((weekday) {
-      return Text(
-        weekday,
-        style: PostgramTypography.labelSmallStyle(
-          context,
-          color: context.palette.textMuted,
+      return Expanded(
+        child: Text(
+          weekday,
+          overflow: TextOverflow.ellipsis,
+          style: PostgramTypography.labelSmallStyle(
+            context,
+            color: context.palette.textMuted,
+          ),
+          textAlign: TextAlign.center,
         ),
-        textAlign: TextAlign.center,
       );
     }).toList();
 
@@ -607,7 +610,7 @@ class _ScheduledPostsScreenState extends ConsumerState<ScheduledPostsScreen> {
           const SizedBox(width: PostgramSpacing.space2),
 
           // Edit button
-          _buildEditButton(context),
+          _buildEditButton(context, post),
         ],
       ),
     );
@@ -663,10 +666,12 @@ class _ScheduledPostsScreenState extends ConsumerState<ScheduledPostsScreen> {
     );
   }
 
-  Widget _buildEditButton(BuildContext context) {
+  Widget _buildEditButton(BuildContext context, PostModel post) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    return Container(
+    return GestureDetector(
+      onTap: () => context.push('/create-post', extra: {'post': post}),
+      child: Container(
       padding: const EdgeInsets.symmetric(
         horizontal: PostgramSpacing.space3,
         vertical: PostgramSpacing.space2,
@@ -691,6 +696,7 @@ class _ScheduledPostsScreenState extends ConsumerState<ScheduledPostsScreen> {
           ),
         ],
       ),
+      ),
     );
   }
 
@@ -700,7 +706,7 @@ class _ScheduledPostsScreenState extends ConsumerState<ScheduledPostsScreen> {
     showModalBottomSheet(
       context: context,
       backgroundColor: isDark ? context.palette.surface : context.palette.card,
-      builder: (context) {
+      builder: (sheetContext) {
         return SafeArea(
           child: Padding(
             padding: const EdgeInsets.all(PostgramSpacing.space4),
@@ -716,16 +722,34 @@ class _ScheduledPostsScreenState extends ConsumerState<ScheduledPostsScreen> {
                   title: Text(
                     'Reschedule',
                     style: PostgramTypography.bodyStyle(
-                      context,
+                      sheetContext,
                       color: isDark
                           ? context.palette.card
                           : context.palette.textPrimary,
                     ),
                   ),
-                  onTap: () {
-                    Navigator.pop(context);
-                    // Navigate to schedule post screen
-                    context.push('/schedule-post', extra: {'post': post});
+                  onTap: () async {
+                    Navigator.pop(sheetContext);
+                    final updated = await this.context.push<PostModel>(
+                      '/schedule-post',
+                      extra: {'post': post},
+                    );
+                    if (updated?.scheduledFor != null) {
+                      try {
+                        await ref
+                            .read(scheduledPostsRepositoryProvider)
+                            .reschedulePost(post.id, updated!.scheduledFor!);
+                      } catch (e) {
+                        if (mounted) {
+                          ScaffoldMessenger.of(this.context).showSnackBar(
+                            SnackBar(
+                              content: Text('Failed to reschedule post: $e'),
+                              backgroundColor: this.context.palette.negative,
+                            ),
+                          );
+                        }
+                      }
+                    }
                   },
                 ),
                 // Edit option
