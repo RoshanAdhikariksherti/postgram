@@ -74,9 +74,49 @@ class HashtagRepository {
         ..sort((a, b) => sortBy == 'trending'
             ? b.likesCount.compareTo(a.likesCount)
             : b.createdAt.compareTo(a.createdAt));
-      return posts.take(limit).toList();
+      if (posts.isNotEmpty) return posts.take(limit).toList();
+      // Composite (audience + hashtags) query returned nothing usable — try the
+      // client-side fallback so the screen still works if that index is absent.
+      return _fallbackPostsForHashtag(normalized, sortBy, limit);
     } catch (e) {
-      return [];
+      return _fallbackPostsForHashtag(
+        hashtag.toLowerCase().replaceAll('#', ''),
+        sortBy,
+        limit,
+      );
+    }
+  }
+
+  /// Fallback used when the array-contains query throws (missing composite
+  /// index) or yields nothing: scan recent public posts (covered by the
+  /// audience+createdAt index) and filter by the hashtag in memory.
+  Future<List<PostModel>> _fallbackPostsForHashtag(
+    String normalized,
+    String sortBy,
+    int limit,
+  ) async {
+    try {
+      final snapshot = await _firestore
+          .collection('posts')
+          .where('audience', isEqualTo: 'public')
+          .orderBy('createdAt', descending: true)
+          .limit(300)
+          .get();
+      final matches = <PostModel>[];
+      for (final doc in snapshot.docs) {
+        final raw = doc.data()['hashtags'];
+        if (raw is! List) continue;
+        final has = raw.any((t) =>
+            t is String &&
+            t.trim().toLowerCase().replaceAll('#', '') == normalized);
+        if (has) matches.add(PostModel.fromFirestore(doc));
+      }
+      matches.sort((a, b) => sortBy == 'trending'
+          ? b.likesCount.compareTo(a.likesCount)
+          : b.createdAt.compareTo(a.createdAt));
+      return matches.take(limit).toList();
+    } catch (_) {
+      return const [];
     }
   }
 
@@ -137,20 +177,76 @@ class HashtagRepository {
     return doc.exists;
   }
 
-  /// Get trending hashtags
+  /// Get trending hashtags, derived live from recent public posts.
+  ///
+  /// The `hashtags` catalogue collection is not maintained on every post write,
+  /// so ranking directly from the posts (the same source `fetchTrendingTopics`
+  /// uses) keeps this correct and dynamic without a background job. Follower
+  /// counts are read from the `hashtags/{name}/followers` subcollection, which
+  /// `followHashtag` does maintain.
   Future<List<HashtagModel>> getTrendingHashtags({int limit = 10}) async {
     try {
       final snapshot = await _firestore
-          .collection('hashtags')
-          .orderBy('postCount', descending: true)
-          .limit(limit)
+          .collection('posts')
+          .where('audience', isEqualTo: 'public')
+          .orderBy('createdAt', descending: true)
+          .limit(300)
           .get();
 
-      return snapshot.docs
-          .map((doc) => HashtagModel.fromFirestore(doc))
-          .toList();
+      final counts = <String, int>{};
+      final latest = <String, DateTime>{};
+      for (final doc in snapshot.docs) {
+        final rawTags = doc.data()['hashtags'];
+        if (rawTags is! List) continue;
+        final createdAt = _asDate(doc.data()['createdAt']);
+        for (final raw in rawTags) {
+          if (raw is! String) continue;
+          final tag = raw.trim().toLowerCase().replaceAll('#', '');
+          if (tag.isEmpty) continue;
+          counts[tag] = (counts[tag] ?? 0) + 1;
+          if (createdAt != null &&
+              (latest[tag] == null || createdAt.isAfter(latest[tag]!))) {
+            latest[tag] = createdAt;
+          }
+        }
+      }
+
+      final top = counts.entries.toList()
+        ..sort((a, b) => b.value.compareTo(a.value));
+
+      final result = <HashtagModel>[];
+      for (final entry in top.take(limit)) {
+        final name = entry.key;
+        var followerCount = 0;
+        try {
+          final followers = await _firestore
+              .collection('hashtags')
+              .doc(name)
+              .collection('followers')
+              .get();
+          followerCount = followers.docs.length;
+        } catch (_) {
+          followerCount = 0;
+        }
+        result.add(
+          HashtagModel(
+            name: name,
+            postCount: entry.value,
+            followerCount: followerCount,
+            updatedAt: latest[name] ?? DateTime.now(),
+          ),
+        );
+      }
+      return result;
     } catch (e) {
       return [];
     }
+  }
+
+  static DateTime? _asDate(Object? value) {
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    if (value is String) return DateTime.tryParse(value);
+    return null;
   }
 }

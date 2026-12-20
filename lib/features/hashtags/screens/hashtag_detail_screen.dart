@@ -55,9 +55,14 @@ class HashtagDetailScreen extends ConsumerStatefulWidget {
 
 class _HashtagDetailScreenState extends ConsumerState<HashtagDetailScreen> {
   bool _loading = true;
+  bool _loadingMore = false;
   String? _error;
   HashtagTab _selectedTab = HashtagTab.top;
   bool _isFollowing = false;
+
+  static const int _pageSize = 20;
+  int _fetchedCount = _pageSize;
+  bool _hasMore = true;
 
   late HashtagTopic _topic = const HashtagTopic(
     name: '#',
@@ -66,64 +71,119 @@ class _HashtagDetailScreenState extends ConsumerState<HashtagDetailScreen> {
     followerCount: 0,
   );
 
-  // Posts tagged with this hashtag
+  // Posts tagged with this hashtag (source list for the active sort).
   final List<PostModel> _posts = [];
+
+  final ScrollController _scrollController = ScrollController();
+
+  String get _tag =>
+      widget.hashtag.replaceAll('#', '').toLowerCase().trim();
+
+  /// Sort key for the active tab: Top = trending (likes), Latest = recency.
+  /// Media and People reuse the currently loaded list and filter in memory.
+  String get _sortBy =>
+      _selectedTab == HashtagTab.latest ? 'latest' : 'trending';
 
   @override
   void initState() {
     super.initState();
-    final tag = widget.hashtag.replaceAll('#', '');
     _topic = HashtagTopic(
-      name: tag,
+      name: _tag,
       description: '',
       postCount: 0,
       followerCount: 0,
     );
+    _scrollController.addListener(_onScroll);
     _loadData();
+  }
+
+  @override
+  void dispose() {
+    _scrollController.removeListener(_onScroll);
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    final max = _scrollController.position.maxScrollExtent;
+    final current = _scrollController.position.pixels;
+    if (current >= max - 400 && !_loadingMore && _hasMore) {
+      _loadMore();
+    }
   }
 
   Future<void> _loadData() async {
     setState(() {
       _loading = true;
       _error = null;
+      _fetchedCount = _pageSize;
+      _hasMore = true;
     });
-    final tag = widget.hashtag.replaceAll('#', '').toLowerCase();
     try {
       final repository = ref.read(hashtagRepositoryProvider);
-      final hashtag = await repository.getHashtag(tag);
+      final hashtag = await repository.getHashtag(_tag);
       final posts = await repository.getPostsForHashtag(
-        hashtag: tag,
-        limit: 30,
+        hashtag: _tag,
+        sortBy: _sortBy,
+        limit: _fetchedCount,
       );
       if (!mounted) return;
       setState(() {
         _topic = HashtagTopic(
-          name: hashtag?.name ?? tag,
+          name: hashtag?.name ?? _tag,
           description: (hashtag?.description?.trim().isNotEmpty ?? false)
               ? hashtag!.description!
-              : 'Posts tagged #$tag',
+              : 'Posts tagged #$_tag',
           bannerImageUrl: hashtag?.bannerImageUrl,
           postCount: hashtag?.postCount ?? posts.length,
           followerCount: hashtag?.followerCount ?? 0,
-          isFollowing: hashtag?.isFollowing ?? false,
+          isFollowing: _isFollowing,
         );
-        _isFollowing = hashtag?.isFollowing ?? false;
         _posts
           ..clear()
           ..addAll(posts);
+        _hasMore = posts.length >= _fetchedCount;
         _loading = false;
       });
       final uid = ref.read(authRepositoryProvider).currentUser?.uid;
       if (uid != null) {
-        final following = await repository.isFollowingHashtag(tag, uid);
+        final following = await repository.isFollowingHashtag(_tag, uid);
         if (mounted) setState(() => _isFollowing = following);
       }
     } catch (error) {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = 'Could not load #$tag.';
+        _error = 'Could not load #$_tag.';
       });
+    }
+  }
+
+  /// Load more posts for the active sort by widening the fetch window.
+  Future<void> _loadMore() async {
+    if (_loadingMore || !_hasMore) return;
+    setState(() => _loadingMore = true);
+    try {
+      final repository = ref.read(hashtagRepositoryProvider);
+      final next = _fetchedCount + _pageSize;
+      final posts = await repository.getPostsForHashtag(
+        hashtag: _tag,
+        sortBy: _sortBy,
+        limit: next,
+      );
+      if (!mounted) return;
+      setState(() {
+        _posts
+          ..clear()
+          ..addAll(posts);
+        _fetchedCount = next;
+        _hasMore = posts.length >= next;
+        _loadingMore = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _loadingMore = false);
     }
   }
 
@@ -177,11 +237,13 @@ class _HashtagDetailScreenState extends ConsumerState<HashtagDetailScreen> {
   }
 
   void _selectTab(HashtagTab tab) {
-    setState(() {
-      _selectedTab = tab;
-    });
-
-    // In a real app, you would fetch the filtered content here
+    if (tab == _selectedTab) return;
+    setState(() => _selectedTab = tab);
+    // Top and Latest hit different sort orders, so re-query the backend.
+    // Media and People are derived from the loaded posts in the view layer.
+    if (tab == HashtagTab.top || tab == HashtagTab.latest) {
+      _loadData();
+    }
   }
 
   String _formatNumber(int number) {
@@ -333,21 +395,190 @@ class _HashtagDetailScreenState extends ConsumerState<HashtagDetailScreen> {
             // Tab Bar
             _buildTabBar(context, isDark),
 
-            // Posts List
-            Expanded(
-              child: ListView.builder(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: PostgramSpacing.screenPaddingHorizontal,
-                ),
-                itemCount: _posts.length,
-                itemBuilder: (context, index) {
-                  final post = _posts[index];
-                  return _buildPostCard(context, isDark, post);
-                },
-              ),
+            // Tab content
+            Expanded(child: _buildTabBody(context, isDark)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTabBody(BuildContext context, bool isDark) {
+    if (_posts.isEmpty) {
+      return _buildEmptyTab(context);
+    }
+    switch (_selectedTab) {
+      case HashtagTab.media:
+        return _buildMediaGrid(context, isDark);
+      case HashtagTab.people:
+        return _buildPeopleList(context, isDark);
+      case HashtagTab.top:
+      case HashtagTab.latest:
+        return _buildPostsList(context, isDark);
+    }
+  }
+
+  Widget _buildEmptyTab(BuildContext context) {
+    final (icon, title, subtitle) = switch (_selectedTab) {
+      HashtagTab.media => (
+          Icons.photo_library_outlined,
+          'No media yet',
+          'Photo and video posts tagged #$_tag appear here.',
+        ),
+      HashtagTab.people => (
+          Icons.people_outline_rounded,
+          'No contributors yet',
+          'People who post with #$_tag appear here.',
+        ),
+      _ => (
+          Icons.tag_rounded,
+          'No posts for #$_tag yet',
+          'Posts using this hashtag will appear here.',
+        ),
+    };
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(PostgramSpacing.space5),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 48, color: context.palette.brand),
+            const SizedBox(height: PostgramSpacing.space3),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: PostgramSpacing.space1),
+            Text(
+              subtitle,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: context.palette.textMuted),
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildPostsList(BuildContext context, bool isDark) {
+    return RefreshIndicator(
+      onRefresh: _loadData,
+      child: ListView.builder(
+        controller: _scrollController,
+        padding: const EdgeInsets.symmetric(
+          horizontal: PostgramSpacing.screenPaddingHorizontal,
+        ),
+        itemCount: _posts.length + (_loadingMore || !_hasMore ? 1 : 0),
+        itemBuilder: (context, index) {
+          if (index >= _posts.length) {
+            return Padding(
+              padding: const EdgeInsets.symmetric(
+                vertical: PostgramSpacing.space4,
+              ),
+              child: Center(
+                child: _loadingMore
+                    ? SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: context.palette.brand,
+                        ),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            );
+          }
+          return _buildPostCard(context, isDark, _posts[index]);
+        },
+      ),
+    );
+  }
+
+  Widget _buildMediaGrid(BuildContext context, bool isDark) {
+    final mediaPosts = _posts
+        .where((post) => post.mediaUrls.isNotEmpty || post.videoUrl != null)
+        .toList();
+    if (mediaPosts.isEmpty) return _buildEmptyTab(context);
+    return RefreshIndicator(
+      onRefresh: _loadData,
+      child: GridView.builder(
+        controller: _scrollController,
+        padding: const EdgeInsets.all(PostgramSpacing.space3),
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 2,
+          crossAxisSpacing: 10,
+          mainAxisSpacing: 10,
+        ),
+        itemCount: mediaPosts.length,
+        itemBuilder: (context, index) {
+          final post = mediaPosts[index];
+          final url = post.mediaUrls.isNotEmpty
+              ? post.mediaUrls.first
+              : post.videoUrl!;
+          return GestureDetector(
+            onTap: () => context.push('/post/${post.id}', extra: post),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(PostgramSpacing.space3),
+              child: Image.network(
+                url,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => Container(
+                  color: isDark
+                      ? context.palette.surface
+                      : context.palette.subtle,
+                  child: Icon(
+                    Icons.broken_image_outlined,
+                    color: context.palette.textMuted,
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildPeopleList(BuildContext context, bool isDark) {
+    final byUid = <String, PostModel>{};
+    for (final post in _posts) {
+      if (post.authorUid.isNotEmpty) {
+        byUid.putIfAbsent(post.authorUid, () => post);
+      }
+    }
+    if (byUid.isEmpty) return _buildEmptyTab(context);
+    final people = byUid.values.toList();
+    return RefreshIndicator(
+      onRefresh: _loadData,
+      child: ListView.builder(
+        controller: _scrollController,
+        padding: const EdgeInsets.symmetric(
+          horizontal: PostgramSpacing.screenPaddingHorizontal,
+          vertical: PostgramSpacing.space2,
+        ),
+        itemCount: people.length,
+        itemBuilder: (context, index) {
+          final post = people[index];
+          return ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: AvatarWidget(
+              photoUrl: post.authorPhotoUrl,
+              name: post.authorDisplayName,
+              radius: 22,
+            ),
+            title: Text(
+              post.displayNameOrUsername,
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+            subtitle: post.authorUsername.isNotEmpty
+                ? Text('@${post.authorUsername}')
+                : null,
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => context.push('/profile/${post.authorUid}'),
+          );
+        },
       ),
     );
   }
