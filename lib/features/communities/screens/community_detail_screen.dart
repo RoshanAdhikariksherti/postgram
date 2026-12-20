@@ -1,10 +1,24 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
+import 'package:postgram/core/services/storage/media_storage_service.dart';
 import 'package:postgram/features/communities/repositories/community_repository.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 import 'package:postgram/shared/models/community_model.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
+
+/// Effective permission keys the current user holds in a community. Single
+/// source of truth for gating post actions (owner / moderator / custom roles).
+final communityPermissionsProvider =
+    FutureProvider.autoDispose.family<Set<String>, String>((ref, communityId) {
+  final uid = ref.watch(authRepositoryProvider).currentUser?.uid ?? '';
+  if (uid.isEmpty) return const <String>{};
+  return ref.watch(communityRepositoryProvider).getEffectivePermissions(communityId, uid);
+});
 
 /// Community detail matching UIUX `x (58).png` and `x (59).png`:
 /// banner, join button, tabs (Posts / Popular / Media / Announcements),
@@ -106,6 +120,20 @@ class _CommunityDetailScreenState extends ConsumerState<CommunityDetailScreen>
         }
 
         final isMember = community.memberUids.contains(_currentUid());
+        final uidNow = _currentUid();
+        final canManageMembers = community.hasPermission(
+          uidNow,
+          CommunityPermissions.manageMembers,
+        );
+        final canManageAnything = canManageMembers ||
+            community.hasPermission(
+              uidNow,
+              CommunityPermissions.manageSettings,
+            ) ||
+            community.hasPermission(
+              uidNow,
+              CommunityPermissions.approveRequests,
+            );
         return Scaffold(
           backgroundColor: context.palette.background,
           body: CustomScrollView(
@@ -122,27 +150,30 @@ class _CommunityDetailScreenState extends ConsumerState<CommunityDetailScreen>
                   ),
                 ),
                 actions: [
-                  IconButton(
-                    tooltip: 'Add members',
-                    onPressed: () => context.push(
-                      '/communities/${Uri.encodeComponent(community.id)}/add-members',
-                      extra: community,
+                  if (canManageMembers)
+                    IconButton(
+                      tooltip: 'Add members',
+                      onPressed: () => context.push(
+                        '/communities/${Uri.encodeComponent(community.id)}/add-members',
+                        extra: community,
+                      ),
+                      icon: Icon(
+                        Icons.person_add_alt_1_outlined,
+                        color: context.palette.onMedia,
+                      ),
                     ),
-                    icon: Icon(
-                      Icons.person_add_alt_1_outlined,
-                      color: context.palette.onMedia,
+                  if (canManageAnything)
+                    IconButton(
+                      tooltip: 'Community settings',
+                      onPressed: () => context.push(
+                        '/communities/${Uri.encodeComponent(community.id)}/settings',
+                        extra: community,
+                      ),
+                      icon: Icon(
+                        Icons.more_horiz_rounded,
+                        color: context.palette.onMedia,
+                      ),
                     ),
-                  ),
-                  IconButton(
-                    onPressed: () => context.push(
-                      '/communities/${Uri.encodeComponent(community.id)}/settings',
-                      extra: community,
-                    ),
-                    icon: Icon(
-                      Icons.more_horiz_rounded,
-                      color: context.palette.onMedia,
-                    ),
-                  ),
                 ],
                 flexibleSpace: FlexibleSpaceBar(
                   background: Stack(
@@ -258,6 +289,13 @@ class _CommunityDetailScreenState extends ConsumerState<CommunityDetailScreen>
                         community.topics.isEmpty
                             ? 'General'
                             : community.topics.join(' · '),
+                      ),
+                      _infoRow(
+                        Icons.push_pin_outlined,
+                        'Pinned messages',
+                        onTap: () => context.push(
+                          '/communities/${Uri.encodeComponent(community.id)}/pinned-messages',
+                        ),
                       ),
                       const SizedBox(height: 16),
                       SizedBox(
@@ -475,67 +513,25 @@ class _CommunityDetailScreenState extends ConsumerState<CommunityDetailScreen>
   }) async {
     final uid = _currentUid();
     if (uid.isEmpty) return;
-    final controller = TextEditingController();
-    final mediaController = TextEditingController();
     final messenger = ScaffoldMessenger.of(context);
-
-    final posted = await showDialog<bool>(
+    final requiresApproval = await showDialog<bool>(
       context: context,
-      builder: (dialogCtx) => AlertDialog(
-        title: Text(isAnnouncement ? 'New Announcement' : 'New Community Post'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: controller,
-              maxLines: 4,
-              decoration: const InputDecoration(
-                hintText: 'Share something with the community...',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: mediaController,
-              decoration: const InputDecoration(
-                hintText: 'Optional image URL',
-                border: OutlineInputBorder(),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogCtx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogCtx).pop(true),
-            child: const Text('Post'),
-          ),
-        ],
+      builder: (dialogCtx) => _CommunityComposerDialog(
+        community: community,
+        uid: uid,
+        isAnnouncement: isAnnouncement,
       ),
     );
-    if (posted != true) return;
-
-    try {
-      await ref
-          .read(communityRepositoryProvider)
-          .createCommunityPost(
-            communityId: community.id,
-            authorUid: uid,
-            text: controller.text,
-            mediaUrl: mediaController.text.trim().isEmpty
-                ? null
-                : mediaController.text.trim(),
-            isAnnouncement: isAnnouncement,
-          );
-      messenger.showSnackBar(
-        const SnackBar(content: Text('Published to community')),
-      );
-    } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text(e.toString())));
-    }
+    if (requiresApproval == null) return; // cancelled / failed (dialog snacked)
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          requiresApproval
+              ? 'Submitted for moderator approval'
+              : 'Published to community',
+        ),
+      ),
+    );
   }
 
   Widget _buildPostsStream(
@@ -551,6 +547,14 @@ class _CommunityDetailScreenState extends ConsumerState<CommunityDetailScreen>
     final uid = _currentUid();
     final isModerator =
         community.ownerUid == uid || community.moderatorUids.contains(uid);
+    final perms =
+        ref.watch(communityPermissionsProvider(community.id)).valueOrNull ??
+            const <String>{};
+    final canPin = isModerator || perms.contains(CommunityPermissions.pinPosts);
+    final canDeleteOthers = isModerator ||
+        perms.contains(CommunityPermissions.deletePosts);
+    final canAnnounce = isModerator ||
+        perms.contains(CommunityPermissions.postAnnouncements);
 
     return StreamBuilder<List<Map<String, dynamic>>>(
       stream: ref
@@ -569,7 +573,7 @@ class _CommunityDetailScreenState extends ConsumerState<CommunityDetailScreen>
         final posts = snapshot.data ?? const <Map<String, dynamic>>[];
         return Column(
           children: [
-            if (isMember && (!announcementsOnly || isModerator))
+            if (isMember && (!announcementsOnly || canAnnounce))
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
                 child: SizedBox(
@@ -684,6 +688,14 @@ class _CommunityDetailScreenState extends ConsumerState<CommunityDetailScreen>
                                       ],
                                     ),
                                   ),
+                                  if (post['isPinned'] == true) ...[
+                                    Icon(
+                                      Icons.push_pin_rounded,
+                                      size: 16,
+                                      color: context.palette.brand,
+                                    ),
+                                    const SizedBox(width: 6),
+                                  ],
                                   if (post['isAnnouncement'] == true)
                                     Container(
                                       padding: const EdgeInsets.symmetric(
@@ -704,6 +716,68 @@ class _CommunityDetailScreenState extends ConsumerState<CommunityDetailScreen>
                                           fontWeight: FontWeight.w600,
                                         ),
                                       ),
+                                    ),
+                                  if (canPin ||
+                                      canDeleteOthers ||
+                                      post['authorUid'] == uid)
+                                    PopupMenuButton<String>(
+                                      icon: const Icon(
+                                        Icons.more_vert_rounded,
+                                        size: 18,
+                                      ),
+                                      onSelected: (action) async {
+                                        final repo = ref.read(
+                                          communityRepositoryProvider,
+                                        );
+                                        final postId =
+                                            (post['id'] ?? '').toString();
+                                        if (postId.isEmpty) return;
+                                        try {
+                                          if (action == 'pin') {
+                                            final nextPinned =
+                                                post['isPinned'] != true;
+                                            await repo.togglePinCommunityPost(
+                                              communityId: community.id,
+                                              postId: postId,
+                                              isPinned: nextPinned,
+                                              actorUid: uid,
+                                            );
+                                          } else if (action == 'delete') {
+                                            await repo.deleteCommunityPost(
+                                              communityId: community.id,
+                                              postId: postId,
+                                              actorUid: uid,
+                                            );
+                                          }
+                                        } catch (e) {
+                                          if (context.mounted) {
+                                            ScaffoldMessenger.of(
+                                              context,
+                                            ).showSnackBar(
+                                              SnackBar(
+                                                content: Text('Failed: $e'),
+                                              ),
+                                            );
+                                          }
+                                        }
+                                      },
+                                      itemBuilder: (_) => [
+                                        if (canPin)
+                                          PopupMenuItem(
+                                            value: 'pin',
+                                            child: Text(
+                                              post['isPinned'] == true
+                                                  ? 'Unpin post'
+                                                  : 'Pin post',
+                                            ),
+                                          ),
+                                        if (canDeleteOthers ||
+                                            post['authorUid'] == uid)
+                                          const PopupMenuItem(
+                                            value: 'delete',
+                                            child: Text('Delete post'),
+                                          ),
+                                      ],
                                     ),
                                 ],
                               ),
@@ -815,4 +889,178 @@ class _CommunityDetailScreenState extends ConsumerState<CommunityDetailScreen>
           ),
         ],
       );
+}
+
+/// Real community post composer: free text + an optional image picked from the
+/// gallery and uploaded through [MediaStorageService] (replaces the old manual
+/// "image URL" field). Returns `true`/`false` for whether moderator approval is
+/// required, or `null` when cancelled/failed (it surfaces its own errors).
+class _CommunityComposerDialog extends ConsumerStatefulWidget {
+  const _CommunityComposerDialog({
+    required this.community,
+    required this.uid,
+    required this.isAnnouncement,
+  });
+
+  final CommunityModel community;
+  final String uid;
+  final bool isAnnouncement;
+
+  @override
+  ConsumerState<_CommunityComposerDialog> createState() =>
+      _CommunityComposerDialogState();
+}
+
+class _CommunityComposerDialogState
+    extends ConsumerState<_CommunityComposerDialog> {
+  final _textController = TextEditingController();
+  File? _imageFile;
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _textController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickImage() async {
+    final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
+    if (picked == null) return;
+    final file = File(picked.path);
+    try {
+      final size = await file.length();
+      if (size > MediaSizeLimits.postMaxImageBytes) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Image is too large to upload.')),
+        );
+        return;
+      }
+    } catch (_) {
+      // Length check is best-effort; upload still guards size.
+    }
+    if (mounted) setState(() => _imageFile = file);
+  }
+
+  Future<void> _post() async {
+    if (_busy) return;
+    final text = _textController.text.trim();
+    if (text.isEmpty && _imageFile == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Write something or add a photo.')),
+      );
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      String? mediaUrl;
+      if (_imageFile != null) {
+        final result = await const MediaStorageService().uploadImageFile(
+          _imageFile!,
+          folder: 'communities/${widget.community.id}/posts',
+          fileName: 'post_${DateTime.now().millisecondsSinceEpoch}.jpg',
+          maxBytes: MediaSizeLimits.postMaxImageBytes,
+        );
+        mediaUrl = result.url;
+      }
+      final requiresApproval =
+          await ref.read(communityRepositoryProvider).createCommunityPost(
+                communityId: widget.community.id,
+                authorUid: widget.uid,
+                text: text,
+                mediaUrl: mediaUrl,
+                isAnnouncement: widget.isAnnouncement,
+              );
+      if (!mounted) return;
+      Navigator.of(context).pop(requiresApproval);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString())),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(
+        widget.isAnnouncement ? 'New Announcement' : 'New Community Post',
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: _textController,
+              maxLines: 4,
+              maxLength: 500,
+              decoration: const InputDecoration(
+                hintText: 'Share something with the community...',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            if (_imageFile != null)
+              Stack(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.file(
+                      _imageFile!,
+                      height: 180,
+                      width: double.infinity,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  Positioned(
+                    top: 6,
+                    right: 6,
+                    child: InkWell(
+                      onTap: _busy ? null : () => setState(() => _imageFile = null),
+                      child: Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: const BoxDecoration(
+                          color: Colors.black54,
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.close_rounded,
+                          size: 16,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              )
+            else
+              OutlinedButton.icon(
+                onPressed: _busy ? null : _pickImage,
+                icon: const Icon(Icons.image_outlined, size: 18),
+                label: const Text('Add photo'),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.of(context).pop(null),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _busy ? null : _post,
+          child: _busy
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('Post'),
+        ),
+      ],
+    );
+  }
 }

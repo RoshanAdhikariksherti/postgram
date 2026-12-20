@@ -169,6 +169,16 @@ class _JoinRequestsScreenState extends ConsumerState<JoinRequestsScreen> {
 
   String get _communityId => widget.community?.id ?? widget.communityId ?? '';
 
+  /// Whether the current user may approve/reject (owner / moderator / a member
+  /// granted `approveRequests`). When the community model isn't available we
+  /// still render the actions — the repository and Firestore rules enforce.
+  bool _canApprove() {
+    final c = widget.community;
+    if (c == null) return true;
+    final uid = ref.read(authRepositoryProvider).currentUser?.uid ?? '';
+    return c.hasPermission(uid, CommunityPermissions.approveRequests);
+  }
+
   Future<Map<String, dynamic>> _profileFor(String uid) =>
       _profileFutures.putIfAbsent(
         uid,
@@ -185,6 +195,7 @@ class _JoinRequestsScreenState extends ConsumerState<JoinRequestsScreen> {
             communityId: _communityId,
             userUid: uid,
             approve: approve,
+            actorUid: ref.read(authRepositoryProvider).currentUser?.uid ?? '',
           );
     } catch (_) {
       if (mounted) {
@@ -365,33 +376,35 @@ class _JoinRequestsScreenState extends ConsumerState<JoinRequestsScreen> {
                                     ],
                                   ),
                                 ),
-                                IconButton(
-                                  onPressed: _resolving.contains(uid)
-                                      ? null
-                                      : () => _resolve(uid, true),
-                                  icon: _resolving.contains(uid)
-                                      ? const SizedBox.square(
-                                          dimension: 20,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
+                                if (_canApprove()) ...[
+                                  IconButton(
+                                    onPressed: _resolving.contains(uid)
+                                        ? null
+                                        : () => _resolve(uid, true),
+                                    icon: _resolving.contains(uid)
+                                        ? const SizedBox.square(
+                                            dimension: 20,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          )
+                                        : Icon(
+                                            Icons.check_circle_rounded,
+                                            color: context.palette.positive,
+                                            size: 26,
                                           ),
-                                        )
-                                      : Icon(
-                                          Icons.check_circle_rounded,
-                                          color: context.palette.positive,
-                                          size: 26,
-                                        ),
-                                ),
-                                IconButton(
-                                  onPressed: _resolving.contains(uid)
-                                      ? null
-                                      : () => _resolve(uid, false),
-                                  icon: Icon(
-                                    Icons.cancel_rounded,
-                                    color: context.palette.negative,
-                                    size: 26,
                                   ),
-                                ),
+                                  IconButton(
+                                    onPressed: _resolving.contains(uid)
+                                        ? null
+                                        : () => _resolve(uid, false),
+                                    icon: Icon(
+                                      Icons.cancel_rounded,
+                                      color: context.palette.negative,
+                                      size: 26,
+                                    ),
+                                  ),
+                                ],
                               ],
                             ),
                           );
@@ -625,78 +638,178 @@ class _InviteLinkBody extends StatelessWidget {
   }
 }
 
-/// Pinned messages matching UIUX `x (8).png`.
-class PinnedMessagesScreen extends StatelessWidget {
-  const PinnedMessagesScreen({super.key});
+/// Pinned messages backed by real Firestore pinned community posts.
+class PinnedMessagesScreen extends ConsumerWidget {
+  const PinnedMessagesScreen({super.key, this.communityId});
+
+  final String? communityId;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final palette = context.palette;
+    final id = communityId ?? '';
+    final uid = ref.watch(authRepositoryProvider).currentUser?.uid ?? '';
+    final repo = ref.watch(communityRepositoryProvider);
+
+    final stream = id.isNotEmpty
+        ? repo.streamPinnedCommunityPosts(id)
+        : repo.streamAllPinnedCommunityPostsForUser(uid);
+
     return Scaffold(
-      backgroundColor: context.palette.background,
-      appBar: AppBar(
-        backgroundColor: context.palette.surface,
-        elevation: 0,
-        leading: IconButton(
-          onPressed: () => context.pop(),
-          icon: Icon(
-            Icons.arrow_back_rounded,
-            color: context.palette.textPrimary,
-          ),
-        ),
-        title: AppBarTitleWithLogo(
-          child: Text(
-            'Pinned Messages',
-            style: TextStyle(
-              color: context.palette.textPrimary,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ),
+      backgroundColor: palette.background,
+      appBar: _communityAppBar(
+        context,
+        'Pinned Messages',
+        fallback: id.isEmpty ? '/communities' : '/communities/$id',
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Text(
-            'Important messages, always within reach.',
-            style: TextStyle(
-              color: context.palette.textSecondary,
-              fontSize: 12.5,
+      body: id.isEmpty && uid.isEmpty
+          ? const _CommunityStateView(
+              icon: Icons.lock_outline_rounded,
+              title: 'Sign in required',
+              message: 'Sign in to view pinned messages from your communities.',
+            )
+          : StreamBuilder<List<Map<String, dynamic>>>(
+              stream: stream,
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return const _CommunityStateView(
+                    icon: Icons.cloud_off_rounded,
+                    title: 'Pinned messages unavailable',
+                    message: 'Check your connection and try again.',
+                  );
+                }
+                if (!snapshot.hasData) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                final pinned = snapshot.data!;
+                if (pinned.isEmpty) {
+                  return const _CommunityStateView(
+                    icon: Icons.push_pin_outlined,
+                    title: 'No pinned messages yet',
+                    message:
+                        'Posts or announcements pinned by moderators appear here.',
+                  );
+                }
+                return ListView.separated(
+                  padding: const EdgeInsets.all(16),
+                  itemCount: pinned.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 12),
+                  itemBuilder: (context, index) {
+                    final post = pinned[index];
+                    final postCommunityId =
+                        (post['communityId'] ?? id).toString();
+                    final communityName =
+                        (post['communityName'] ?? '').toString();
+                    final text = (post['text'] ?? '').toString();
+                    final mediaUrl = (post['mediaUrl'] ?? '').toString();
+                    final authorName =
+                        (post['authorName'] ?? 'Member').toString();
+
+                    return InkWell(
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: postCommunityId.isNotEmpty
+                          ? () => context.push(
+                                '/communities/${Uri.encodeComponent(postCommunityId)}',
+                              )
+                          : null,
+                      child: Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: palette.surface,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: palette.border),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.push_pin_rounded,
+                                  size: 16,
+                                  color: palette.brand,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    communityName.isNotEmpty
+                                        ? '$authorName · $communityName'
+                                        : authorName,
+                                    style: TextStyle(
+                                      color: palette.textPrimary,
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 13.5,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                if (postCommunityId.isNotEmpty &&
+                                    post['id'] != null)
+                                  IconButton(
+                                    tooltip: 'Unpin',
+                                    icon: Icon(
+                                      Icons.close_rounded,
+                                      size: 18,
+                                      color: palette.textSecondary,
+                                    ),
+                                    onPressed: () async {
+                                      try {
+                                        await repo.togglePinCommunityPost(
+                                          communityId: postCommunityId,
+                                          postId: post['id'].toString(),
+                                          isPinned: false,
+                                          actorUid: uid,
+                                        );
+                                      } catch (e) {
+                                        if (context.mounted) {
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(
+                                            SnackBar(
+                                              content: Text(
+                                                'Could not unpin: $e',
+                                              ),
+                                            ),
+                                          );
+                                        }
+                                      }
+                                    },
+                                  ),
+                              ],
+                            ),
+                            if (text.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                text,
+                                style: TextStyle(
+                                  color: palette.textPrimary,
+                                  fontSize: 13.5,
+                                  height: 1.4,
+                                ),
+                              ),
+                            ],
+                            if (mediaUrl.isNotEmpty) ...[
+                              const SizedBox(height: 10),
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(10),
+                                child: Image.network(
+                                  mediaUrl,
+                                  height: 160,
+                                  width: double.infinity,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, __, ___) =>
+                                      const SizedBox.shrink(),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                );
+              },
             ),
-          ),
-          const SizedBox(height: 16),
-          Center(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 32),
-              child: Column(
-                children: [
-                  Icon(
-                    Icons.push_pin_outlined,
-                    size: 44,
-                    color: context.palette.textMuted,
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    'No pinned messages yet',
-                    style: TextStyle(
-                      color: context.palette.textSecondary,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Pinned messages from admins will appear here.',
-                    style: TextStyle(
-                      color: context.palette.textMuted,
-                      fontSize: 12,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
     );
   }
 }
@@ -848,13 +961,13 @@ class CommunityRolesScreen extends ConsumerWidget {
               ? const Center(child: Text('Roles could not be loaded.'))
               : data == null
               ? const Center(child: CircularProgressIndicator())
-              : _rolesBody(context, data),
+              : _rolesBody(context, ref, data),
         );
       },
     );
   }
 
-  Widget _rolesBody(BuildContext context, CommunityModel community) {
+  Widget _rolesBody(BuildContext context, WidgetRef ref, CommunityModel community) {
     final moderators = community.moderatorUids
         .where((uid) => uid != community.ownerUid)
         .toSet();
@@ -932,22 +1045,18 @@ class CommunityRolesScreen extends ConsumerWidget {
           'Basic access',
           Icons.groups_rounded,
         ),
-        const SizedBox(height: 8),
-        Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: context.palette.brandSoft,
-            borderRadius: BorderRadius.circular(14),
-          ),
-          child: Text(
-            'Administrator, contributor and custom roles are not stored by the current community model.',
-            style: TextStyle(
-              color: context.palette.textSecondary,
-              fontSize: 12,
-              height: 1.4,
-            ),
-          ),
-        ),
+        const SizedBox(height: 16),
+        _customRolesHeader(context, community, _canManageCommunity(ref, community)),
+        if (community.customRoles.isEmpty)
+          _roleHintCard(
+            context,
+            _canManageCommunity(ref, community)
+                ? 'No custom roles yet. Create one to grant specific powers (e.g. a "Media Mod" who can only delete posts).'
+                : 'This community has no custom roles beyond the built-in tiers.',
+          )
+        else
+          for (final role in community.customRoles)
+            _customRoleCard(context, ref, community, role),
         const SizedBox(height: 12),
         SizedBox(
           width: double.infinity,
@@ -969,6 +1078,216 @@ class CommunityRolesScreen extends ConsumerWidget {
         ),
       ],
     );
+  }
+
+  bool _canManageCommunity(WidgetRef ref, CommunityModel community) {
+    final uid = ref.read(authRepositoryProvider).currentUser?.uid;
+    return uid != null &&
+        uid.isNotEmpty &&
+        (community.ownerUid == uid || community.moderatorUids.contains(uid));
+  }
+
+  Widget _customRolesHeader(
+    BuildContext context,
+    CommunityModel community,
+    bool canManage,
+  ) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            'Custom roles',
+            style: TextStyle(
+              color: context.palette.textPrimary,
+              fontWeight: FontWeight.w800,
+              fontSize: 15,
+            ),
+          ),
+        ),
+        if (canManage)
+          TextButton.icon(
+            onPressed: () => _openRoleEditor(context, community),
+            icon: const Icon(Icons.add_rounded, size: 18),
+            label: const Text('New'),
+            style: TextButton.styleFrom(
+              foregroundColor: context.palette.brand,
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _roleHintCard(BuildContext context, String message) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: context.palette.brandSoft,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Text(
+        message,
+        style: TextStyle(
+          color: context.palette.textSecondary,
+          fontSize: 12,
+          height: 1.4,
+        ),
+      ),
+    );
+  }
+
+  Widget _customRoleCard(
+    BuildContext context,
+    WidgetRef ref,
+    CommunityModel community,
+    CommunityRole role,
+  ) {
+    final canManage = _canManageCommunity(ref, community);
+    final color = Color(role.color);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: context.palette.surface,
+        borderRadius: BorderRadius.circular(15),
+        border: Border.all(color: context.palette.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 30,
+                height: 30,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: Icon(Icons.badge_outlined, color: color, size: 18),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  role.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: context.palette.textPrimary,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14,
+                  ),
+                ),
+              ),
+              Text(
+                '${role.memberUids.length} ${role.memberUids.length == 1 ? 'member' : 'members'}',
+                style: TextStyle(
+                  color: context.palette.textSecondary,
+                  fontSize: 11,
+                ),
+              ),
+              if (canManage) ...[
+                IconButton(
+                  tooltip: 'Edit role',
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(Icons.edit_outlined,
+                      size: 18, color: context.palette.textSecondary),
+                  onPressed: () => _openRoleEditor(context, community, role: role),
+                ),
+                IconButton(
+                  tooltip: 'Delete role',
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(Icons.delete_outline_rounded,
+                      size: 18, color: context.palette.negative),
+                  onPressed: () => _confirmDeleteRole(context, ref, community, role),
+                ),
+              ],
+            ],
+          ),
+          if (role.permissions.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final permission in role.permissions)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      CommunityPermissions.label(permission),
+                      style: TextStyle(
+                        color: color,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  void _openRoleEditor(
+    BuildContext context,
+    CommunityModel community, {
+    CommunityRole? role,
+  }) {
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => _CommunityRoleEditorDialog(
+        community: community,
+        existing: role,
+      ),
+    );
+  }
+
+  Future<void> _confirmDeleteRole(
+    BuildContext context,
+    WidgetRef ref,
+    CommunityModel community,
+    CommunityRole role,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete custom role?'),
+        content: Text('"${role.name}" will be removed from this community.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Delete', style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await ref.read(communityRepositoryProvider).deleteCustomRole(
+            communityId: community.id,
+            roleId: role.id,
+            actorUid: ref.read(authRepositoryProvider).currentUser?.uid ?? '',
+          );
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not delete role: $e')),
+        );
+      }
+    }
   }
 
   Widget _roleCard(
@@ -1414,6 +1733,7 @@ class _AddMembersScreenState extends ConsumerState<AddMembersScreen> {
             .addMembers(
               communityId: _communityId,
               userUids: _selected.toList(),
+              actorUid: ref.read(authRepositoryProvider).currentUser?.uid ?? '',
             );
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1957,16 +2277,15 @@ class _InvitePickerScreen extends ConsumerWidget {
                   return const Center(child: CircularProgressIndicator());
                 }
                 final manageable = (snapshot.data ?? const <CommunityModel>[])
-                    .where(
-                      (c) => c.ownerUid == uid || c.moderatorUids.contains(uid),
-                    )
+                    .where((c) =>
+                        c.hasPermission(uid, CommunityPermissions.manageMembers))
                     .toList();
                 if (manageable.isEmpty) {
                   return Center(
                     child: Padding(
                       padding: const EdgeInsets.all(24),
                       child: Text(
-                        'Only owners and moderators can invite people. Your communities will appear here.',
+                        'Only members who can manage people can invite. Your communities will appear here.',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           color: palette.textSecondary,
@@ -2109,15 +2428,14 @@ class CommunityActivityScreen extends ConsumerWidget {
                   builder: (context, snapshot) {
                     final manageable =
                         (snapshot.data ?? const <CommunityModel>[])
-                            .where(
-                              (c) =>
-                                  c.ownerUid == uid ||
-                                  c.moderatorUids.contains(uid),
-                            )
+                            .where((c) => c.hasPermission(
+                                  uid,
+                                  CommunityPermissions.approveRequests,
+                                ))
                             .toList();
                     if (manageable.isEmpty) {
                       return _ActivityHint(
-                        'Join requests for communities you moderate appear here.',
+                        'Join requests for communities you manage appear here.',
                         palette,
                       );
                     }
@@ -2347,6 +2665,293 @@ class _JoinRequestsTile extends ConsumerWidget {
           ),
         );
       },
+    );
+  }
+}
+
+/// Add / edit a custom community role: name, colour, permissions and the
+/// members it is assigned to. Persists through [CommunityRepository].
+class _CommunityRoleEditorDialog extends ConsumerStatefulWidget {
+  const _CommunityRoleEditorDialog({required this.community, this.existing});
+
+  final CommunityModel community;
+  final CommunityRole? existing;
+
+  @override
+  ConsumerState<_CommunityRoleEditorDialog> createState() =>
+      _CommunityRoleEditorDialogState();
+}
+
+class _CommunityRoleEditorDialogState
+    extends ConsumerState<_CommunityRoleEditorDialog> {
+  static const _swatches = <int>[
+    0xFF6425ED,
+    0xFF00BCD4,
+    0xFF4CAF50,
+    0xFFFF5722,
+    0xFF9C27B0,
+    0xFFE91E63,
+    0xFF2196F3,
+    0xFFFFC107,
+  ];
+
+  late final TextEditingController _name;
+  late final Set<String> _permissions;
+  late final Set<String> _members;
+  late int _color;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final role = widget.existing;
+    _name = TextEditingController(text: role?.name ?? '');
+    _permissions = <String>{...?role?.permissions};
+    _members = <String>{...?role?.memberUids};
+    _color = role?.color ?? _swatches.first;
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    final name = _name.text.trim();
+    if (name.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Give the role a name.')),
+      );
+      return;
+    }
+    setState(() => _saving = true);
+    final id = widget.existing?.id ??
+        'role_${DateTime.now().microsecondsSinceEpoch}';
+    final role = CommunityRole(
+      id: id,
+      name: name,
+      permissions: _permissions.toList(),
+      memberUids: _members.toList(),
+      color: _color,
+    );
+    try {
+      final repo = ref.read(communityRepositoryProvider);
+      final actor = ref.read(authRepositoryProvider).currentUser?.uid ?? '';
+      if (widget.existing == null) {
+        await repo.addCustomRole(
+          communityId: widget.community.id,
+          role: role,
+          actorUid: actor,
+        );
+      } else {
+        await repo.updateCustomRole(
+          communityId: widget.community.id,
+          role: role,
+          actorUid: actor,
+        );
+      }
+      if (!mounted) return;
+      Navigator.of(context).pop();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not save role: $e')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return AlertDialog(
+      title: Text(
+        widget.existing == null ? 'New custom role' : 'Edit role',
+      ),
+      content: SizedBox(
+        width: 420,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: _name,
+                maxLength: 30,
+                decoration: const InputDecoration(
+                  labelText: 'Role name',
+                  hintText: 'e.g. Media Moderator',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Colour',
+                style: TextStyle(
+                  color: palette.textSecondary,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 12,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  for (final swatch in _swatches)
+                    InkWell(
+                      onTap: () => setState(() => _color = swatch),
+                      child: Container(
+                        width: 30,
+                        height: 30,
+                        decoration: BoxDecoration(
+                          color: Color(swatch),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: _color == swatch
+                                ? palette.textPrimary
+                                : Colors.transparent,
+                            width: 2,
+                          ),
+                        ),
+                        child: _color == swatch
+                            ? const Icon(
+                                Icons.check,
+                                size: 16,
+                                color: Colors.white,
+                              )
+                            : null,
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'Permissions',
+                style: TextStyle(
+                  color: palette.textSecondary,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 12,
+                ),
+              ),
+              for (final entry in CommunityPermissions.catalog)
+                CheckboxListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  activeColor: palette.brand,
+                  value: _permissions.contains(entry.$1),
+                  title: Text(entry.$2, style: const TextStyle(fontSize: 13)),
+                  onChanged: (v) => setState(() {
+                    if (v == true) {
+                      _permissions.add(entry.$1);
+                    } else {
+                      _permissions.remove(entry.$1);
+                    }
+                  }),
+                ),
+              const SizedBox(height: 8),
+              Text(
+                'Assign members',
+                style: TextStyle(
+                  color: palette.textSecondary,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 12,
+                ),
+              ),
+              const SizedBox(height: 4),
+              SizedBox(
+                height: 180,
+                child: StreamBuilder<List<Map<String, dynamic>>>(
+                  stream: ref
+                      .read(communityRepositoryProvider)
+                      .streamMembers(widget.community.id),
+                  builder: (context, snapshot) {
+                    if (!snapshot.hasData) {
+                      return const Center(
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      );
+                    }
+                    final roster = snapshot.data!;
+                    if (roster.isEmpty) {
+                      return Center(
+                        child: Text(
+                          'No members yet.',
+                          style: TextStyle(color: palette.textMuted),
+                        ),
+                      );
+                    }
+                    return ListView(
+                      children: [
+                        for (final m in roster)
+                          _buildMemberRow(m, palette),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _saving ? null : _save,
+          style: FilledButton.styleFrom(
+            backgroundColor: palette.brand,
+            foregroundColor: palette.onBrand,
+          ),
+          child: _saving
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+              : const Text('Save'),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildMemberRow(Map<String, dynamic> member, dynamic palette) {
+    final uid = member['uid']?.toString() ?? '';
+    if (uid.isEmpty) return const SizedBox.shrink();
+    final name = (member['displayName'] ??
+            member['name'] ??
+            member['username'] ??
+            uid)
+        .toString();
+    final isOwner = uid == widget.community.ownerUid;
+    final selected = _members.contains(uid);
+    return CheckboxListTile(
+      dense: true,
+      contentPadding: EdgeInsets.zero,
+      controlAffinity: ListTileControlAffinity.leading,
+      activeColor: palette.brand as Color,
+      enabled: !isOwner,
+      value: selected,
+      title: Text(
+        isOwner ? '$name (Owner)' : name,
+        style: const TextStyle(fontSize: 13),
+      ),
+      onChanged: isOwner
+          ? null
+          : (v) => setState(() {
+                if (v == true) {
+                  _members.add(uid);
+                } else {
+                  _members.remove(uid);
+                }
+              }),
     );
   }
 }

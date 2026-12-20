@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:postgram/core/config/app_constants.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
 import 'package:postgram/core/services/storage/media_storage_service.dart';
 import 'package:postgram/shared/models/community_model.dart';
 
@@ -50,11 +51,12 @@ class CommunityRepository {
       },
     });
     if (bannerFile != null) {
-      final result = await MediaStorageService()
+      final result = await const MediaStorageService()
           .uploadImageFile(
         bannerFile,
         folder: 'communities/${docRef.id}',
         fileName: 'banner.jpg',
+        maxBytes: MediaSizeLimits.avatarMaxImageBytes,
       );
       await docRef.update({'bannerUrl': result.url});
     }
@@ -127,7 +129,13 @@ class CommunityRepository {
     required String communityId,
     required String userUid,
     required bool approve,
+    required String actorUid,
   }) async {
+    await _requirePermission(
+      communityId,
+      actorUid,
+      CommunityPermissions.approveRequests,
+    );
     final communityRef = _firestore
         .collection(AppConstants.communitiesCollection)
         .doc(communityId);
@@ -181,7 +189,13 @@ class CommunityRepository {
   Future<void> removeMember({
     required String communityId,
     required String userUid,
+    required String actorUid,
   }) async {
+    await _requirePermission(
+      communityId,
+      actorUid,
+      CommunityPermissions.manageMembers,
+    );
     await _firestore
         .collection(AppConstants.communitiesCollection)
         .doc(communityId)
@@ -194,7 +208,13 @@ class CommunityRepository {
   Future<void> addMembers({
     required String communityId,
     required List<String> userUids,
+    required String actorUid,
   }) async {
+    await _requirePermission(
+      communityId,
+      actorUid,
+      CommunityPermissions.manageMembers,
+    );
     final uniqueUids = userUids.where((uid) => uid.isNotEmpty).toSet();
     if (uniqueUids.isEmpty) return;
     await _firestore
@@ -209,7 +229,13 @@ class CommunityRepository {
     required String communityId,
     required String userUid,
     required bool isModerator,
+    required String actorUid,
   }) async {
+    await _requirePermission(
+      communityId,
+      actorUid,
+      CommunityPermissions.manageMembers,
+    );
     await _firestore
         .collection(AppConstants.communitiesCollection)
         .doc(communityId)
@@ -217,6 +243,150 @@ class CommunityRepository {
       'moderatorUids': isModerator
           ? FieldValue.arrayUnion([userUid])
           : FieldValue.arrayRemove([userUid]),
+    });
+  }
+
+  // ── Custom roles ──────────────────────────────────────────────────────────
+  // Stored inside the community document's `customRoles` array. Reads and
+  // writes run in a transaction so concurrent edits don't clobber each other.
+
+  List<CommunityRole> _rolesFrom(Map<String, dynamic>? data) {
+    final raw = data?['customRoles'];
+    return raw is List
+        ? raw
+            .whereType<Map>()
+            .map((e) => CommunityRole.fromMap(Map<String, dynamic>.from(e)))
+            .toList()
+        : <CommunityRole>[];
+  }
+
+  /// The permission keys a user effectively holds: owner / moderator get the
+  /// full set, custom-role members get the union of their roles' permissions.
+  Future<Set<String>> getEffectivePermissions(
+    String communityId,
+    String uid,
+  ) async {
+    if (uid.isEmpty) return const <String>{};
+    final doc = await _firestore
+        .collection(AppConstants.communitiesCollection)
+        .doc(communityId)
+        .get();
+    return _permissionsFromData(doc.data(), uid);
+  }
+
+  /// Pure permission resolution from a community document map (no I/O) so the
+  /// same rules can be reused inside already-loaded flows.
+  Set<String> _permissionsFromData(Map<String, dynamic>? data, String uid) {
+    if (uid.isEmpty || data == null) return const <String>{};
+    if ((data['ownerUid'] ?? '') == uid) {
+      return CommunityPermissions.allKeys.toSet();
+    }
+    final perms = <String>{};
+    if (List<String>.from(data['moderatorUids'] ?? const []).contains(uid)) {
+      perms.addAll(CommunityPermissions.allKeys);
+    }
+    for (final role in _rolesFrom(data)) {
+      if (role.memberUids.contains(uid)) perms.addAll(role.permissions);
+    }
+    return perms;
+  }
+
+  /// Throws unless [uid] holds [permission] in [communityId].
+  Future<void> _requirePermission(
+    String communityId,
+    String uid,
+    String permission,
+  ) async {
+    final perms = await getEffectivePermissions(communityId, uid);
+    if (!perms.contains(permission)) {
+      throw StateError(
+        'You do not have permission to ${CommunityPermissions.label(permission).toLowerCase()}.',
+      );
+    }
+  }
+
+  /// Throws unless [uid] is the owner or a built-in moderator. Used for the
+  /// most sensitive operation — creating/editing roles — which custom roles
+  /// (even `manageSettings`) must never be able to escalate.
+  Future<void> _requireAdmin(String communityId, String uid) async {
+    if (uid.isEmpty) {
+      throw StateError('Sign in to manage community roles.');
+    }
+    final doc = await _firestore
+        .collection(AppConstants.communitiesCollection)
+        .doc(communityId)
+        .get();
+    final data = doc.data();
+    if (data == null) throw StateError('Community not found.');
+    final isAdmin = (data['ownerUid'] ?? '') == uid ||
+        List<String>.from(data['moderatorUids'] ?? const []).contains(uid);
+    if (!isAdmin) {
+      throw StateError('Only owners and moderators can manage roles.');
+    }
+  }
+
+  Future<void> addCustomRole({
+    required String communityId,
+    required CommunityRole role,
+    required String actorUid,
+  }) async {
+    await _requireAdmin(communityId, actorUid);
+    final ref = _firestore
+        .collection(AppConstants.communitiesCollection)
+        .doc(communityId);
+    await _firestore.runTransaction((tx) async {
+      final snap = await tx.get(ref);
+      final roles = _rolesFrom(snap.data());
+      roles.add(role);
+      tx.update(ref, {
+        'customRoles': roles.map((r) => r.toMap()).toList(),
+        'rolePermUids': buildRolePermissionIndex(roles),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    });
+  }
+
+  Future<void> updateCustomRole({
+    required String communityId,
+    required CommunityRole role,
+    required String actorUid,
+  }) async {
+    await _requireAdmin(communityId, actorUid);
+    final ref = _firestore
+        .collection(AppConstants.communitiesCollection)
+        .doc(communityId);
+    await _firestore.runTransaction((tx) async {
+      final snap = await tx.get(ref);
+      final roles = _rolesFrom(snap.data());
+      final index = roles.indexWhere((r) => r.id == role.id);
+      if (index < 0) return;
+      roles[index] = role;
+      tx.update(ref, {
+        'customRoles': roles.map((r) => r.toMap()).toList(),
+        'rolePermUids': buildRolePermissionIndex(roles),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    });
+  }
+
+  Future<void> deleteCustomRole({
+    required String communityId,
+    required String roleId,
+    required String actorUid,
+  }) async {
+    await _requireAdmin(communityId, actorUid);
+    final ref = _firestore
+        .collection(AppConstants.communitiesCollection)
+        .doc(communityId);
+    await _firestore.runTransaction((tx) async {
+      final snap = await tx.get(ref);
+      final roles = _rolesFrom(snap.data());
+      roles.removeWhere((r) => r.id == roleId);
+      tx.update(ref, {
+        'customRoles': roles.map((r) => r.toMap()).toList(),
+        'rolePermUids': buildRolePermissionIndex(roles),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
     });
   }
 
@@ -270,7 +440,13 @@ class CommunityRepository {
     String? description,
     List<String>? topics,
     bool? isPrivate,
+    required String actorUid,
   }) async {
+    await _requirePermission(
+      communityId,
+      actorUid,
+      CommunityPermissions.manageSettings,
+    );
     final updates = <String, dynamic>{
       'updatedAt': FieldValue.serverTimestamp(),
     };
@@ -293,6 +469,45 @@ class CommunityRepository {
     return value is Map<String, dynamic>
         ? Map<String, dynamic>.from(value)
         : <String, dynamic>{};
+  }
+
+  /// Live community rules (each `{title, description}`). Empty list means the
+  /// screen should fall back to default guidelines.
+  Stream<List<Map<String, dynamic>>> streamCommunityRules(String communityId) {
+    return _firestore
+        .collection(AppConstants.communitiesCollection)
+        .doc(communityId)
+        .snapshots()
+        .map((snapshot) {
+      final raw = snapshot.data()?['rules'];
+      return raw is List
+          ? raw
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList()
+          : const <Map<String, dynamic>>[];
+    });
+  }
+
+  /// Persist the full rules list for a community (owner/moderator or a member
+  /// granted `manageSettings`, per the `communities` update rules).
+  Future<void> updateCommunityRules(
+    String communityId,
+    List<Map<String, dynamic>> rules, {
+    required String actorUid,
+  }) async {
+    await _requirePermission(
+      communityId,
+      actorUid,
+      CommunityPermissions.manageSettings,
+    );
+    await _firestore
+        .collection(AppConstants.communitiesCollection)
+        .doc(communityId)
+        .update({
+      'rules': rules,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
   }
 
   /// People the signed-in user follows, excluding anyone already in the
@@ -406,8 +621,14 @@ class CommunityRepository {
 
   Future<void> updateSettings(
     String communityId,
-    Map<String, dynamic> settings,
-  ) async {
+    Map<String, dynamic> settings, {
+    required String actorUid,
+  }) async {
+    await _requirePermission(
+      communityId,
+      actorUid,
+      CommunityPermissions.manageSettings,
+    );
     const allowedKeys = {
       'memberApproval',
       'allowMemberInvites',
@@ -485,6 +706,10 @@ class CommunityRepository {
         .map((snap) {
       var list = snap.docs
           .map((d) => <String, dynamic>{'id': d.id, ...d.data()})
+          .where((p) {
+            final status = (p['status'] ?? 'approved').toString();
+            return status == 'approved';
+          })
           .toList();
       if (mediaOnly) {
         list = list
@@ -503,7 +728,7 @@ class CommunityRepository {
     });
   }
 
-  Future<void> createCommunityPost({
+  Future<bool> createCommunityPost({
     required String communityId,
     required String authorUid,
     required String text,
@@ -536,7 +761,10 @@ class CommunityRepository {
       throw StateError('Only moderators can post in this community.');
     }
     if (isAnnouncement && !isModerator) {
-      throw StateError('Only moderators can post announcements.');
+      final perms = _permissionsFromData(community, authorUid);
+      if (!perms.contains(CommunityPermissions.postAnnouncements)) {
+        throw StateError('You cannot post announcements in this community.');
+      }
     }
     if (!isModerator &&
         mediaUrl != null &&
@@ -544,6 +772,12 @@ class CommunityRepository {
         settings['allowMediaSharing'] == false) {
       throw StateError('Media sharing is disabled in this community.');
     }
+    if (!isModerator &&
+        settings['allowLinks'] == false &&
+        RegExp(r'https?://', caseSensitive: false).hasMatch(trimmed)) {
+      throw StateError('Links are disabled in this community.');
+    }
+    final requiresApproval = !isModerator && settings['postApprovals'] == true;
     final userDoc = await _firestore
         .collection(AppConstants.usersCollection)
         .doc(authorUid)
@@ -562,10 +796,13 @@ class CommunityRepository {
       'text': trimmed,
       'mediaUrl': mediaUrl?.trim(),
       'isAnnouncement': isAnnouncement,
+      'isPinned': false,
+      'status': requiresApproval ? 'pending' : 'approved',
       'likedBy': <String>[],
       'likeCount': 0,
       'createdAt': FieldValue.serverTimestamp(),
     });
+    return requiresApproval;
   }
 
   Future<void> toggleCommunityPostLike({
@@ -592,6 +829,113 @@ class CommunityRepository {
         'likedBy': likedBy,
         'likeCount': likedBy.length,
       });
+    });
+  }
+
+  Future<void> togglePinCommunityPost({
+    required String communityId,
+    required String postId,
+    required bool isPinned,
+    required String actorUid,
+  }) async {
+    await _requirePermission(
+      communityId,
+      actorUid,
+      CommunityPermissions.pinPosts,
+    );
+    await _firestore
+        .collection(AppConstants.communitiesCollection)
+        .doc(communityId)
+        .collection('posts')
+        .doc(postId)
+        .update({
+      'isPinned': isPinned,
+      'pinnedAt': isPinned ? FieldValue.serverTimestamp() : FieldValue.delete(),
+    });
+  }
+
+  Future<void> deleteCommunityPost({
+    required String communityId,
+    required String postId,
+    required String actorUid,
+  }) async {
+    final postRef = _firestore
+        .collection(AppConstants.communitiesCollection)
+        .doc(communityId)
+        .collection('posts')
+        .doc(postId);
+    final post = await postRef.get();
+    final authorUid = (post.data()?['authorUid'] ?? '').toString();
+    // Authors may remove their own post; deleting others needs the permission.
+    if (authorUid != actorUid) {
+      await _requirePermission(
+        communityId,
+        actorUid,
+        CommunityPermissions.deletePosts,
+      );
+    }
+    await postRef.delete();
+  }
+
+  Stream<List<Map<String, dynamic>>> streamPinnedCommunityPosts(
+    String communityId,
+  ) {
+    if (communityId.isEmpty) return Stream.value(const []);
+    return _firestore
+        .collection(AppConstants.communitiesCollection)
+        .doc(communityId)
+        .collection('posts')
+        .where('isPinned', isEqualTo: true)
+        .snapshots()
+        .map((snap) {
+      final list = snap.docs
+          .map((d) => <String, dynamic>{'id': d.id, ...d.data()})
+          .toList();
+      list.sort((a, b) {
+        final aTs = a['pinnedAt'] ?? a['createdAt'];
+        final bTs = b['pinnedAt'] ?? b['createdAt'];
+        if (aTs is Timestamp && bTs is Timestamp) {
+          return bTs.compareTo(aTs);
+        }
+        return 0;
+      });
+      return list;
+    });
+  }
+
+  Stream<List<Map<String, dynamic>>> streamAllPinnedCommunityPostsForUser(
+    String userUid,
+  ) {
+    if (userUid.isEmpty) return Stream.value(const []);
+    return _firestore
+        .collection(AppConstants.communitiesCollection)
+        .where('memberUids', arrayContains: userUid)
+        .snapshots()
+        .asyncMap((communitiesSnap) async {
+      final all = <Map<String, dynamic>>[];
+      for (final cDoc in communitiesSnap.docs) {
+        final cName = (cDoc.data()['name'] ?? 'Community').toString();
+        final postsSnap = await cDoc.reference
+            .collection('posts')
+            .where('isPinned', isEqualTo: true)
+            .get();
+        for (final pDoc in postsSnap.docs) {
+          all.add({
+            'id': pDoc.id,
+            'communityName': cName,
+            ...pDoc.data(),
+          });
+        }
+      }
+      all.sort((a, b) {
+        final aTs = a['pinnedAt'] ?? a['createdAt'];
+        final bTs = b['pinnedAt'] ?? b['createdAt'];
+        if (aTs is Timestamp && bTs is Timestamp) {
+          return bTs.compareTo(aTs);
+        }
+        return 0;
+      });
+      return all;
     });
   }
 }

@@ -37,12 +37,13 @@ class _CommunitySettingsScreenState
   bool _hasChanges = false;
 
   String get _communityId => _community?.id ?? widget.communityId ?? '';
-  bool get _canManage {
-    final uid = ref.read(authRepositoryProvider).currentUser?.uid;
-    return uid != null &&
-        (_community?.ownerUid == uid ||
-            (_community?.moderatorUids.contains(uid) ?? false));
-  }
+  String get _uid => ref.read(authRepositoryProvider).currentUser?.uid ?? '';
+
+  /// Owner / moderator, or a member granted the `manageSettings` custom-role
+  /// permission. Single source of truth for the settings screen.
+  bool get _canManage =>
+      _community?.hasPermission(_uid, CommunityPermissions.manageSettings) ??
+      false;
 
   @override
   void initState() {
@@ -108,6 +109,7 @@ class _CommunitySettingsScreenState
           'postApprovals': _postApprovals,
           'allowLinks': _allowLinks,
         },
+        actorUid: _uid,
       );
       if (!mounted) return;
       setState(() => _hasChanges = false);
@@ -192,6 +194,7 @@ class _CommunitySettingsScreenState
                       .where((topic) => topic.isNotEmpty)
                       .take(8)
                       .toList(),
+                  actorUid: _uid,
                 ),
       );
 
@@ -224,6 +227,7 @@ class _CommunitySettingsScreenState
       await ref.read(communityRepositoryProvider).updateCommunityInfo(
             _communityId,
             isPrivate: isPrivate,
+            actorUid: _uid,
           );
       final latest = await ref
           .read(communityRepositoryProvider)
@@ -306,7 +310,7 @@ class _CommunitySettingsScreenState
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
                   children: [
                     if (!_canManage)
-                      _notice('Only owners and moderators can edit settings.'),
+                      _notice('Only admins can edit settings.'),
                     _group('GENERAL', [
                       _valueTile(
                         Icons.edit_outlined,
@@ -317,7 +321,8 @@ class _CommunitySettingsScreenState
                           initialValue: community.name,
                           save: (value) => ref
                               .read(communityRepositoryProvider)
-                              .updateCommunityInfo(_communityId, name: value),
+                              .updateCommunityInfo(_communityId,
+                                  name: value, actorUid: _uid),
                         ),
                       ),
                       _valueTile(
@@ -333,7 +338,7 @@ class _CommunitySettingsScreenState
                           save: (value) => ref
                               .read(communityRepositoryProvider)
                               .updateCommunityInfo(_communityId,
-                                  description: value),
+                                  description: value, actorUid: _uid),
                         ),
                       ),
                       _valueTile(
@@ -372,7 +377,7 @@ class _CommunitySettingsScreenState
                       _switchTile(
                         Icons.person_add_alt_outlined,
                         'Member Invitations',
-                        'Saved preference; invite-flow enforcement is pending',
+                        'Members can invite friends to join',
                         _allowMemberInvites,
                         (v) => _changeToggle(
                             v, (next) => _allowMemberInvites = next),
@@ -402,12 +407,20 @@ class _CommunitySettingsScreenState
                           '/communities/${Uri.encodeComponent(_communityId)}/group-media',
                         ),
                       ),
+                      _valueTile(
+                        Icons.push_pin_outlined,
+                        'Pinned Messages',
+                        'Important posts and announcements pinned by moderators',
+                        onTap: () => context.push(
+                          '/communities/${Uri.encodeComponent(_communityId)}/pinned-messages',
+                        ),
+                      ),
                     ]),
                     _group('CONTENT & POSTING', [
                       _switchTile(
                         Icons.approval_outlined,
                         'Post Approvals',
-                        'Saved preference; post publishing enforcement is pending',
+                        'Moderators review posts before publishing',
                         _postApprovals,
                         (v) =>
                             _changeToggle(v, (next) => _postApprovals = next),
@@ -415,14 +428,14 @@ class _CommunitySettingsScreenState
                       _switchTile(
                         Icons.link_outlined,
                         'Allow Links',
-                        'Saved preference; post publishing enforcement is pending',
+                        'Allow external links in community posts',
                         _allowLinks,
                         (v) => _changeToggle(v, (next) => _allowLinks = next),
                       ),
                       _switchTile(
                         Icons.image_outlined,
                         'Media Sharing',
-                        'Saved preference; upload enforcement is pending',
+                        'Members can share images and media',
                         _allowMediaSharing,
                         (v) => _changeToggle(
                             v, (next) => _allowMediaSharing = next),
@@ -800,10 +813,11 @@ class _CommunityMembersScreenState
                                         .currentUser
                                         ?.uid;
                                     final canManage = currentUid != null &&
-                                        (community?.ownerUid == currentUid ||
-                                            (community?.moderatorUids
-                                                    .contains(currentUid) ??
-                                                false));
+                                        (community?.hasPermission(
+                                                currentUid,
+                                                CommunityPermissions
+                                                    .manageMembers) ??
+                                            false);
                                     if (!canManage ||
                                         uid == community?.ownerUid) {
                                       ScaffoldMessenger.of(context)
@@ -818,12 +832,14 @@ class _CommunityMembersScreenState
                                       if (v == 'remove') {
                                         await repository.removeMember(
                                             communityId: communityId,
-                                            userUid: uid);
+                                            userUid: uid,
+                                            actorUid: currentUid);
                                       } else if (v == 'role') {
                                         await repository.setModerator(
                                             communityId: communityId,
                                             userUid: uid,
-                                            isModerator: role != 'Moderator');
+                                            isModerator: role != 'Moderator',
+                                            actorUid: currentUid);
                                       } else if (v == 'profile') {
                                         if (!context.mounted) return;
                                         context.push(
@@ -871,9 +887,16 @@ class _CommunityMembersScreenState
                             try {
                               final repository =
                                   ref.read(communityRepositoryProvider);
+                              final actorUid = ref
+                                      .read(authRepositoryProvider)
+                                      .currentUser
+                                      ?.uid ??
+                                  '';
                               for (final uid in _selected.toList()) {
                                 await repository.removeMember(
-                                    communityId: communityId, userUid: uid);
+                                    communityId: communityId,
+                                    userUid: uid,
+                                    actorUid: actorUid);
                               }
                               if (!mounted) return;
                               setState(() {

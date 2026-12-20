@@ -4,6 +4,8 @@ import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
+import 'package:postgram/core/widgets/media_size_guard.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 import 'package:postgram/core/widgets/custom_button.dart';
 import 'package:postgram/core/widgets/custom_text_field.dart';
@@ -36,7 +38,15 @@ class _CreateCommunityScreenState extends ConsumerState<CreateCommunityScreen> {
 
   Future<void> _pickBanner() async {
     final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
-    if (picked != null) {
+    if (picked != null && mounted) {
+      if (rejectOversizedMedia(
+        context,
+        picked,
+        maxBytes: MediaSizeLimits.avatarMaxImageBytes,
+        mediaLabel: 'banner photo',
+      )) {
+        return;
+      }
       setState(() => _bannerFile = File(picked.path));
     }
   }

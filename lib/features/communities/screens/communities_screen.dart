@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:postgram/core/design_system/components/postgram_nav_bar.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 import 'package:postgram/features/communities/repositories/community_repository.dart';
@@ -138,7 +137,6 @@ class CommunitiesScreen extends ConsumerWidget {
           );
         },
       ),
-      bottomNavigationBar: const PostgramNavHost(activeIndex: 0),
     );
   }
 
