@@ -7,3 +7,11 @@ final followingUidsProvider = StreamProvider.autoDispose<Set<String>>((ref) {
   final uid = ref.watch(authStateProvider).valueOrNull?.uid ?? '';
   return ref.watch(followRepositoryProvider).streamFollowingUids(uid);
 });
+
+/// Target account IDs the current user has a pending follow request to
+/// (private accounts). Lets discovery/feed surfaces restore the "Requested"
+/// button state after a reload.
+final sentFollowRequestsProvider = StreamProvider.autoDispose<Set<String>>((ref) {
+  final uid = ref.watch(authStateProvider).valueOrNull?.uid ?? '';
+  return ref.watch(followRepositoryProvider).streamSentFollowRequestUids(uid);
+});

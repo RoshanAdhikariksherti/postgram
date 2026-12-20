@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
@@ -8,7 +10,6 @@ import 'package:postgram/core/theme/design_tokens.dart';
 import 'package:postgram/core/widgets/avatar_widget.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 import 'package:postgram/features/followers/repositories/follow_repository.dart';
-import 'package:postgram/features/profiles/models/profile_media_model.dart';
 import 'package:postgram/features/profiles/repositories/profile_repository.dart';
 import 'package:postgram/features/profiles/widgets/profile_media_grid_item.dart';
 import 'package:postgram/features/reels/providers/reel_providers.dart';
@@ -165,11 +166,34 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
       context.push(route);
     }
 
-    Widget item(IconData icon, String title, String route, {String? subtitle}) {
+    Widget item(
+      IconData icon,
+      String title,
+      String route, {
+      String? subtitle,
+      int? badge,
+    }) {
       return ListTile(
         leading: Icon(icon),
         title: Text(title),
         subtitle: subtitle == null ? null : Text(subtitle),
+        trailing: (badge != null && badge > 0)
+            ? Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: context.palette.brand,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  '$badge',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 12,
+                  ),
+                ),
+              )
+            : null,
         onTap: () => go(route),
       );
     }
@@ -189,6 +213,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
       );
     }
 
+    final pendingRequests = isOwnProfile
+        ? (ref.watch(followRequestsCountProvider(widget.uid)).valueOrNull ?? 0)
+        : 0;
+
     return Drawer(
       child: SafeArea(
         child: ListView(
@@ -197,6 +225,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
             if (isOwnProfile) ...[
               section('Your content'),
               item(Icons.bookmark_border_rounded, 'Saved', '/bookmarks'),
+              item(Icons.play_circle_outline_rounded, 'Saved reels', '/saved-reels'),
               item(
                 Icons.collections_bookmark_outlined,
                 'Collections',
@@ -209,30 +238,35 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                 'Scheduled posts',
                 '/scheduled-posts',
               ),
-              item(
-                Icons.star_outline_rounded,
-                'Close friends',
-                '/close-friends',
-              ),
               item(Icons.insights_outlined, 'Creator tools', '/creator'),
-              section('Connections'),
+            ],
+            section('Connections'),
+            if (isOwnProfile) ...[
               item(Icons.people_alt_outlined, 'Followers', '/followers'),
               item(
                 Icons.person_add_alt_1_outlined,
                 'Follow requests',
                 '/follow-requests',
+                badge: pendingRequests,
+              ),
+              item(
+                Icons.star_outline_rounded,
+                'Close friends',
+                '/close-friends',
               ),
             ],
-            section('Communities'),
             item(Icons.groups_outlined, 'Groups', '/groups'),
+            item(Icons.stars_outlined, 'Popular accounts', '/popular-accounts'),
+            item(Icons.person_search_outlined, 'Find people', '/find-people'),
+            section('Profession'),
             item(Icons.forum_outlined, 'Communities', '/communities'),
+            section('Business'),
             item(Icons.campaign_outlined, 'Channels', '/channels'),
+            item(Icons.shopping_bag_outlined, 'Shop', '/shops'),
+            item(Icons.storefront_outlined, 'Market', '/market'),
             section('Discover'),
             item(Icons.trending_up_rounded, 'Trending', '/trending'),
             item(Icons.tag_rounded, 'Hashtags', '/hashtags'),
-            item(Icons.stars_outlined, 'Popular accounts', '/popular-accounts'),
-            item(Icons.storefront_outlined, 'Market', '/market'),
-            item(Icons.person_search_outlined, 'Find people', '/find-people'),
             section('App'),
             item(
               Icons.notifications_none_rounded,
@@ -282,12 +316,13 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
             bottom: avatarOverlap,
             child: hasCover
                 ? CachedNetworkImage(
-                    imageUrl: coverUrl,
-                    fit: BoxFit.cover,
-                    placeholder: (context, url) => _buildCoverPlaceholder(),
-                    errorWidget: (context, url, error) =>
-                        _buildCoverPlaceholder(),
-                  )
+                  imageUrl: coverUrl,
+                  fit: BoxFit.cover,
+                  memCacheWidth: 1080,
+                  placeholder: (context, url) => _buildCoverPlaceholder(),
+                  errorWidget: (context, url, error) =>
+                      _buildCoverPlaceholder(),
+                )
                 : _buildCoverPlaceholder(),
           ),
           Positioned.fill(
@@ -709,6 +744,15 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
 
   Widget _buildProfileStats(BuildContext context, UserProfile profile) {
     final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    // Live counts sourced from the actual followers/following subcollections
+    // (never drift). While a stream is still loading, fall back to the
+    // denormalized profile field so the row renders immediately.
+    final liveFollowers =
+        ref.watch(profileFollowersCountProvider(widget.uid)).valueOrNull ??
+        profile.followersCount;
+    final liveFollowing =
+        ref.watch(profileFollowingCountProvider(widget.uid)).valueOrNull ??
+        profile.followingCount;
     return Row(
       children: [
         _buildProfileStat(
@@ -719,14 +763,14 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
         ),
         _statDivider(),
         _buildProfileStat(
-          profile.followersCount,
+          liveFollowers,
           'Followers',
           () => context.push('/profile/${widget.uid}/followers'),
           muted,
         ),
         _statDivider(),
         _buildProfileStat(
-          profile.followingCount,
+          liveFollowing,
           'Following',
           () => context.push('/profile/${widget.uid}/following'),
           muted,
@@ -1073,8 +1117,16 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                   childAspectRatio: 1,
                 ),
                 itemCount: posts.length,
-                itemBuilder: (context, index) =>
-                    _buildPostItem(context, posts[index]),
+                itemBuilder: (context, index) {
+                  if (index >= posts.length - 6) {
+                    unawaited(
+                      ref
+                          .read(profilePostsProvider(widget.uid).notifier)
+                          .loadMore(),
+                    );
+                  }
+                  return _buildPostItem(context, posts[index]);
+                },
               );
             },
           );
@@ -1096,9 +1148,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
             CachedNetworkImage(
               imageUrl: imageUrl,
               fit: BoxFit.cover,
+              // Grid tiles are tiny; decode at thumbnail size instead of the
+              // full-resolution upload (big profile-screen speedup).
+              memCacheWidth: 400,
+              maxWidthDiskCache: 720,
               placeholder: (context, url) => Container(
                 color: context.palette.textMuted.withValues(alpha: 0.1),
-                child: const Center(child: CircularProgressIndicator()),
               ),
               errorWidget: (context, url, error) => _buildPostFallback(post),
             )
@@ -1283,10 +1338,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
         },
       );
     }
-    final media = [
-      ...profileMediaFromPosts(posts ?? const []),
-      ...profileMediaFromReels(reels ?? const []),
-    ]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    final media = ref.watch(profileMediaProvider(widget.uid));
     return Container(
       color: surfaceColor,
       child: media.isEmpty
@@ -1327,6 +1379,18 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                         ),
                     itemCount: media.length,
                     itemBuilder: (context, index) {
+                      if (index >= media.length - 6) {
+                        unawaited(
+                          ref
+                              .read(profilePostsProvider(widget.uid).notifier)
+                              .loadMore(),
+                        );
+                        unawaited(
+                          ref
+                              .read(userReelsProvider(widget.uid).notifier)
+                              .loadMore(),
+                        );
+                      }
                       final item = media[index];
                       return ProfileMediaGridItem(
                         media: item,

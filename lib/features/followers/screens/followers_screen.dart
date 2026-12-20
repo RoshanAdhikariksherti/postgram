@@ -1,15 +1,14 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
-import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
+import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:postgram/core/widgets/avatar_widget.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 import 'package:postgram/features/followers/repositories/follow_repository.dart';
 import 'package:postgram/shared/models/user_profile.dart';
 
-/// Followers/Following Screen - Shows users who follow or are followed by the current user
+/// Followers/Following Screen - Shows users who follow or are followed by the target user
 class FollowersScreen extends ConsumerStatefulWidget {
   final String uid;
   final bool showFollowers;
@@ -25,63 +24,31 @@ class FollowersScreen extends ConsumerStatefulWidget {
 }
 
 class _FollowersScreenState extends ConsumerState<FollowersScreen> {
-  final List<UserProfile> _users = [];
-  bool _isLoading = true;
-  bool _hasMore = true;
-  DocumentSnapshot? _lastDocument;
+  final TextEditingController _searchController = TextEditingController();
+  String _searchQuery = '';
 
   @override
-  void initState() {
-    super.initState();
-    _loadUsers();
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
   }
 
-  Future<void> _loadUsers() async {
-    setState(() => _isLoading = true);
-    try {
-      final currentUser = ref.read(authRepositoryProvider).currentUser;
-      if (currentUser == null) {
-        setState(() => _isLoading = false);
-        return;
-      }
+  List<UserProfile> _filteredUsers(List<UserProfile> users) {
+    final q = _searchQuery.trim().toLowerCase();
+    if (q.isEmpty) return users;
+    return users.where((u) {
+      return u.displayNameOrUsername.toLowerCase().contains(q) ||
+          u.username.toLowerCase().contains(q);
+    }).toList();
+  }
 
-      final repository = ref.read(followRepositoryProvider);
-      List<UserProfile> users;
-
-      if (widget.showFollowers) {
-        users = await repository.getFollowers(
-          widget.uid,
-          lastDocument: _lastDocument,
-        );
-      } else {
-        users = await repository.getFollowing(
-          widget.uid,
-          lastDocument: _lastDocument,
-        );
-      }
-
-      // The repository does not expose a cursor, so de-dupe by uid and stop
-      // paging once a page adds nothing new (prevents repeated first pages).
-      final known = _users.map((u) => u.uid).toSet();
-      final fresh = users.where((u) => !known.contains(u.uid)).toList();
-      setState(() {
-        _users.addAll(fresh);
-        _hasMore = users.length >= 20 && fresh.isNotEmpty;
-        _isLoading = false;
-      });
-    } catch (e) {
-      setState(() => _isLoading = false);
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Failed to load: $e')));
-      }
+  Future<void> _refresh() async {
+    if (widget.showFollowers) {
+      ref.invalidate(profileFollowersProvider(widget.uid));
+    } else {
+      ref.invalidate(profileFollowingProvider(widget.uid));
     }
-  }
-
-  Future<void> _loadMore() async {
-    if (_isLoading || !_hasMore) return;
-    await _loadUsers();
+    await Future<void>.delayed(Duration.zero);
   }
 
   @override
@@ -89,6 +56,11 @@ class _FollowersScreenState extends ConsumerState<FollowersScreen> {
     final theme = Theme.of(context);
     final currentUser = ref.watch(authRepositoryProvider).currentUser;
     final isOwnProfile = currentUser != null && currentUser.uid == widget.uid;
+    final listAsync = widget.showFollowers
+        ? ref.watch(profileFollowersProvider(widget.uid))
+        : ref.watch(profileFollowingProvider(widget.uid));
+    final allUsers = listAsync.valueOrNull ?? const <UserProfile>[];
+    final filtered = _filteredUsers(allUsers);
 
     return Scaffold(
       appBar: AppBar(
@@ -109,11 +81,56 @@ class _FollowersScreenState extends ConsumerState<FollowersScreen> {
             ),
         ],
       ),
-      body: _users.isEmpty && _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : _users.isEmpty
-          ? _buildEmptyState()
-          : _buildUserList(isOwnProfile),
+      body: Column(
+        children: [
+          if (allUsers.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                DesignTokens.space4,
+                DesignTokens.space2,
+                DesignTokens.space4,
+                DesignTokens.space1,
+              ),
+              child: TextField(
+                controller: _searchController,
+                onChanged: (value) => setState(() => _searchQuery = value),
+                decoration: InputDecoration(
+                  hintText: 'Search ${widget.showFollowers ? 'followers' : 'following'}...',
+                  prefixIcon: const Icon(Icons.search_rounded),
+                  suffixIcon: _searchQuery.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.close_rounded),
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() => _searchQuery = '');
+                          },
+                        )
+                      : null,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(DesignTokens.radiusFull),
+                  ),
+                  isDense: true,
+                ),
+              ),
+            ),
+          Expanded(
+            child: listAsync.isLoading && allUsers.isEmpty
+                ? const Center(child: CircularProgressIndicator())
+                : allUsers.isEmpty
+                    ? _buildEmptyState()
+                    : filtered.isEmpty
+                        ? Center(
+                            child: Text(
+                              'No matching accounts',
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          )
+                        : _buildUserList(isOwnProfile, filtered),
+          ),
+        ],
+      ),
     );
   }
 
@@ -121,57 +138,58 @@ class _FollowersScreenState extends ConsumerState<FollowersScreen> {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
 
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(DesignTokens.space6),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              widget.showFollowers
-                  ? Icons.people_outline_rounded
-                  : Icons.person_search_outlined,
-              size: 64,
-              color: cs.onSurfaceVariant,
+    return RefreshIndicator(
+      onRefresh: _refresh,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(DesignTokens.space6),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const SizedBox(height: 80),
+                Icon(
+                  widget.showFollowers
+                      ? Icons.people_outline_rounded
+                      : Icons.person_search_outlined,
+                  size: 64,
+                  color: cs.onSurfaceVariant,
+                ),
+                const SizedBox(height: DesignTokens.space4),
+                Text(
+                  widget.showFollowers
+                      ? 'No followers yet'
+                      : 'Not following anyone',
+                  style: theme.textTheme.titleLarge,
+                ),
+                const SizedBox(height: DesignTokens.space2),
+                Text(
+                  widget.showFollowers
+                      ? 'When people follow you, they\'ll appear here'
+                      : 'People you follow will appear here',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: DesignTokens.space4),
-            Text(
-              widget.showFollowers
-                  ? 'No followers yet'
-                  : 'Not following anyone',
-              style: theme.textTheme.titleLarge,
-            ),
-            const SizedBox(height: DesignTokens.space2),
-            Text(
-              widget.showFollowers
-                  ? 'When people follow you, they\'ll appear here'
-                  : 'People you follow will appear here',
-              textAlign: TextAlign.center,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: cs.onSurfaceVariant,
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _buildUserList(bool isOwnProfile) {
+  Widget _buildUserList(bool isOwnProfile, List<UserProfile> users) {
     final currentUser = ref.watch(authRepositoryProvider).currentUser;
 
-    return NotificationListener<ScrollNotification>(
-      onNotification: (notification) {
-        if (notification is ScrollEndNotification &&
-            notification.metrics.pixels >=
-                notification.metrics.maxScrollExtent - 100) {
-          _loadMore();
-        }
-        return false;
-      },
+    return RefreshIndicator(
+      onRefresh: _refresh,
       child: ListView.separated(
+        physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.symmetric(vertical: DesignTokens.space2),
-        itemCount: _users.length + (_hasMore ? 1 : 0),
+        itemCount: users.length,
         separatorBuilder: (context, index) => Divider(
           height: DesignTokens.hairline,
           thickness: DesignTokens.hairline,
@@ -179,14 +197,7 @@ class _FollowersScreenState extends ConsumerState<FollowersScreen> {
           indent: DesignTokens.space6 + 6,
         ),
         itemBuilder: (context, index) {
-          if (index == _users.length) {
-            return const Padding(
-              padding: EdgeInsets.all(DesignTokens.space4),
-              child: Center(child: CircularProgressIndicator()),
-            );
-          }
-
-          final user = _users[index];
+          final user = users[index];
           return _FollowerItem(
             user: user,
             isOwnProfile: isOwnProfile,
@@ -194,31 +205,43 @@ class _FollowersScreenState extends ConsumerState<FollowersScreen> {
             currentUserId: currentUser?.uid,
             onFollowToggle: (follow) async {
               if (currentUser == null) return;
-              final repository = ref.read(followRepositoryProvider);
-              if (follow) {
-                await repository.followUser(
-                  currentUid: currentUser.uid,
-                  targetUid: user.uid,
-                  isTargetPrivate: user.isPrivate,
-                );
-              } else {
-                await repository.unfollowUser(
-                  currentUid: currentUser.uid,
-                  targetUid: user.uid,
-                );
+              try {
+                final repository = ref.read(followRepositoryProvider);
+                if (follow) {
+                  await repository.followUser(
+                    currentUid: currentUser.uid,
+                    targetUid: user.uid,
+                    isTargetPrivate: user.isPrivate,
+                  );
+                } else {
+                  await repository.unfollowUser(
+                    currentUid: currentUser.uid,
+                    targetUid: user.uid,
+                  );
+                }
+              } catch (e) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Action failed: $e')),
+                  );
+                }
               }
-              setState(() {});
             },
             onRemove: isOwnProfile && widget.showFollowers
                 ? (uid) async {
-                    final repository = ref.read(followRepositoryProvider);
-                    await repository.removeFollower(
-                      currentUid: currentUser!.uid,
-                      followerUid: uid,
-                    );
-                    setState(() {
-                      _users.removeWhere((u) => u.uid == uid);
-                    });
+                    try {
+                      final repository = ref.read(followRepositoryProvider);
+                      await repository.removeFollower(
+                        currentUid: currentUser!.uid,
+                        followerUid: uid,
+                      );
+                    } catch (e) {
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Failed to remove: $e')),
+                        );
+                      }
+                    }
                   }
                 : null,
           );
@@ -255,67 +278,84 @@ class _FollowerItem extends ConsumerWidget {
     return StreamBuilder<bool>(
       stream: currentUserId != null
           ? ref
-                .watch(followRepositoryProvider)
-                .isFollowingStream(currentUserId!, user.uid)
+              .watch(followRepositoryProvider)
+              .isFollowingStream(currentUserId!, user.uid)
           : Stream.value(false),
       builder: (context, snapshot) {
         final isFollowing = snapshot.data ?? false;
 
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: DesignTokens.space4),
-          child: Row(
-            children: [
-              AvatarWidget(
-                photoUrl: user.photoUrl,
-                name: user.displayNameOrUsername,
-                radius: 24,
-                onTap: () => context.push('/profile/${user.uid}'),
-              ),
-              const SizedBox(width: DesignTokens.space3),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
+        return InkWell(
+          onTap: () => context.push('/profile/${user.uid}'),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: DesignTokens.space4,
+              vertical: DesignTokens.space2,
+            ),
+            child: Row(
+              children: [
+                AvatarWidget(
+                  photoUrl: user.photoUrl,
+                  name: user.displayNameOrUsername,
+                  radius: 24,
+                  onTap: () => context.push('/profile/${user.uid}'),
+                ),
+                const SizedBox(width: DesignTokens.space3),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              user.displayNameOrUsername,
+                              style: theme.textTheme.labelLarge?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (user.isVerified) ...[
+                            const SizedBox(width: 4),
+                            Icon(
+                              Icons.verified_rounded,
+                              color: cs.primary,
+                              size: 16,
+                            ),
+                          ],
+                        ],
+                      ),
+                      if (user.username.isNotEmpty)
                         Text(
-                          user.displayNameOrUsername,
-                          style: theme.textTheme.labelLarge?.copyWith(
-                            fontWeight: FontWeight.w700,
+                          '@${user.username}',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: cs.onSurfaceVariant,
                           ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
-                        if (user.isVerified) ...[
-                          const SizedBox(width: 4),
-                          Icon(
-                            Icons.verified_rounded,
-                            color: cs.primary,
-                            size: 16,
-                          ),
-                        ],
+                      if (user.bio != null && user.bio!.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          user.bio!,
+                          style: theme.textTheme.bodySmall,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ],
-                    ),
-                    if (user.bio != null && user.bio!.isNotEmpty) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        user.bio!,
-                        style: theme.textTheme.bodySmall,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
                     ],
-                  ],
+                  ),
                 ),
-              ),
-              if (!isCurrentUser)
-                _buildActionButton(
-                  context,
-                  isFollowing,
-                  isOwnProfile,
-                  showFollowButton,
-                ),
-            ],
+                if (!isCurrentUser)
+                  _buildActionButton(
+                    context,
+                    isFollowing,
+                    isOwnProfile,
+                    showFollowButton,
+                  ),
+              ],
+            ),
           ),
         );
       },

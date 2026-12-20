@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:postgram/features/feed/repositories/feed_repository.dart';
 import 'package:postgram/features/followers/models/following_model.dart';
@@ -114,111 +116,67 @@ class FollowingController extends StateNotifier<FollowingState> {
   final FollowRepository _repository;
   final ProfileRepository _profiles;
   final FeedRepository _feed;
-  int _loadRequest = 0;
+  StreamSubscription<List<FollowingUser>>? _followingSub;
 
   FollowingController(this._repository, this._profiles, this._feed)
       : super(initialFollowingState);
 
-  /// Load following list for a user
-  Future<void> loadFollowing(String uid) async {
-    final request = ++_loadRequest;
-    state = FollowingState(
-      followingList: FollowingList(
-        currentUserUid: uid,
-        isLoading: true,
-      ),
-    );
-
-    try {
-      final ownerFuture = _profiles.getUserProfile(uid);
-      final pageFuture = _repository.getFollowingPage(uid);
-      final ownerProfile = await ownerFuture;
-      final page = await pageFuture;
-      final mutualCounts = await _repository.getMutualFollowerCounts(
-        uid,
-        page.users.map((user) => user.uid),
-      );
-      if (request != _loadRequest) return;
-
-      final followingUsers = page.users
-          .map((user) => FollowingUser(
-                user: user,
-                status: FollowingStatus.following,
-                mutualFollowers: mutualCounts[user.uid] ?? 0,
-                isVerified: user.isVerified,
-                followedAt: page.followedAt[user.uid],
-              ))
-          .toList();
-
-      state = state.copyWith(
+  /// Streams the following list live for [uid]. Replaces the one-shot paged
+  /// load: following/unfollowing anywhere (this device or another) updates the
+  /// list in real time. Filters, search and multi-select selection are applied
+  /// client-side and preserved across stream emissions.
+  void listenFollowing(String uid) {
+    if (uid.isEmpty) return;
+    if (state.followingList.currentUserUid != uid) {
+      state = FollowingState(
         followingList: FollowingList(
-          users: followingUsers,
           currentUserUid: uid,
-          isLoading: false,
-          hasMore: page.hasMore,
-          cursorUid: page.cursorUid,
-        ),
-        ownerProfile: ownerProfile,
-      );
-    } catch (e) {
-      if (request != _loadRequest) return;
-      state = state.copyWith(
-        followingList: state.followingList.copyWith(
-          isLoading: false,
-          error: 'Failed to load following: $e',
+          isLoading: true,
+          hasMore: false,
         ),
       );
     }
+    unawaited(_profiles.getUserProfile(uid).then((owner) {
+      if (state.followingList.currentUserUid != uid) return;
+      state = state.copyWith(ownerProfile: owner);
+    }).catchError((_) {}));
+
+    _followingSub?.cancel();
+    _followingSub = _repository.streamFollowingUsers(uid).listen(
+      (users) {
+        if (state.followingList.currentUserUid != uid) return;
+        state = state.copyWith(
+          followingList: FollowingList(
+            users: users,
+            currentUserUid: uid,
+            isLoading: false,
+            hasMore: false,
+            cursorUid: null,
+          ),
+        );
+      },
+      onError: (Object e) {
+        if (state.followingList.currentUserUid != uid) return;
+        state = state.copyWith(
+          followingList: state.followingList.copyWith(
+            isLoading: false,
+            error: 'Failed to load following: $e',
+          ),
+        );
+      },
+    );
   }
 
-  Future<void> loadMoreFollowing() async {
-    final current = state.followingList;
-    final uid = current.currentUserUid;
-    final cursorUid = current.cursorUid;
-    if (uid == null ||
-        uid.isEmpty ||
-        cursorUid == null ||
-        !current.hasMore ||
-        current.isLoadingMore) {
-      return;
-    }
-    final request = _loadRequest;
-    state = state.copyWith(
-      followingList: current.copyWith(isLoadingMore: true, clearError: true),
-    );
-    try {
-      final page = await _repository.getFollowingPage(uid, afterUid: cursorUid);
-      final mutualCounts = await _repository.getMutualFollowerCounts(
-        uid,
-        page.users.map((user) => user.uid),
-      );
-      if (request != _loadRequest) return;
-      final nextUsers = page.users.map((user) => FollowingUser(
-            user: user,
-            status: FollowingStatus.following,
-            mutualFollowers: mutualCounts[user.uid] ?? 0,
-            isVerified: user.isVerified,
-            followedAt: page.followedAt[user.uid],
-          ));
-      state = state.copyWith(
-        followingList: state.followingList.copyWith(
-          users: [...state.followingList.users, ...nextUsers],
-          cursorUid: page.cursorUid,
-          hasMore: page.hasMore,
-          isLoadingMore: false,
-          clearCursor: !page.hasMore,
-          clearError: true,
-        ),
-      );
-    } catch (error) {
-      if (request != _loadRequest) return;
-      state = state.copyWith(
-        followingList: state.followingList.copyWith(
-          isLoadingMore: false,
-          error: 'Could not load more accounts: $error',
-        ),
-      );
-    }
+  @override
+  void dispose() {
+    _followingSub?.cancel();
+    _followingSub = null;
+    super.dispose();
+  }
+
+  /// Load following list for a user
+  Future<void> loadFollowing(String uid) async {
+    listenFollowing(uid);
   }
 
   /// Search following

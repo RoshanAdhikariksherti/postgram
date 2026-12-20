@@ -4,7 +4,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:postgram/core/design_system/borders.dart';
 import 'package:postgram/core/design_system/spacing.dart';
-import 'package:postgram/core/design_system/spacing.dart';
 
 import 'package:postgram/core/design_system/typography.dart';
 import 'package:postgram/core/design_system/components/buttons.dart';
@@ -13,6 +12,8 @@ import 'package:postgram/features/authentication/repositories/auth_repository.da
 import 'package:postgram/features/feed/providers/feed_provider.dart';
 import 'package:postgram/features/followers/controllers/following_controller.dart';
 import 'package:postgram/features/followers/models/following_model.dart';
+import 'package:postgram/features/profiles/repositories/profile_repository.dart';
+import 'package:postgram/shared/models/user_profile.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 import 'package:postgram/core/design_system/icons.dart';
 
@@ -92,6 +93,12 @@ class _FollowingScreenState extends ConsumerState<FollowingScreen> {
     final ownerUid = widget.uid ?? _ownerUid ?? viewerUid;
     final hasOwnerData = state.followingList.currentUserUid == ownerUid;
     final canManage = viewerUid == ownerUid && hasOwnerData;
+    // Live owner profile (followersCount updates in real time) + the live
+    // following list length as the following count — both reflect changes
+    // without a reload.
+    final ownerProfile =
+        ref.watch(profileStreamProvider(ownerUid)).valueOrNull ??
+        state.ownerProfile;
 
     return Scaffold(
       backgroundColor: context.palette.background,
@@ -134,8 +141,12 @@ class _FollowingScreenState extends ConsumerState<FollowingScreen> {
           if (!hasOwnerData)
             const Expanded(child: Center(child: CircularProgressIndicator()))
           else ...[
-            if (state.ownerProfile != null)
-              _buildOwnerProfileHeader(context, state, controller),
+            if (ownerProfile != null)
+              _buildOwnerProfileHeader(
+                context,
+                ownerProfile,
+                state.followingList.users.length,
+              ),
             _buildSearchBar(context, state, controller),
             _buildFollowingList(context, state, controller, canManage),
           ],
@@ -151,11 +162,9 @@ class _FollowingScreenState extends ConsumerState<FollowingScreen> {
   /// Build owner profile header
   Widget _buildOwnerProfileHeader(
     BuildContext context,
-    FollowingState state,
-    FollowingController controller,
+    UserProfile owner,
+    int followingCount,
   ) {
-    final owner = state.ownerProfile!;
-
     return Container(
       padding: const EdgeInsets.symmetric(
         horizontal: PostgramSpacing.screenPaddingHorizontal,
@@ -194,7 +203,7 @@ class _FollowingScreenState extends ConsumerState<FollowingScreen> {
                 Row(
                   children: [
                     Text(
-                      '${owner.followingCount} Following',
+                      '$followingCount Following',
                       style: PostgramTypography.captionSmallStyle(context)
                           .copyWith(
                             color: context.palette.textSecondary,
@@ -389,12 +398,6 @@ class _FollowingScreenState extends ConsumerState<FollowingScreen> {
                 },
                 child: const Text('Clear search and filters'),
               ),
-              if (state.followingList.hasMore)
-                TextButton.icon(
-                  onPressed: controller.loadMoreFollowing,
-                  icon: const Icon(Icons.expand_more_rounded),
-                  label: const Text('Load more accounts'),
-                ),
             ],
           ),
         ),
@@ -402,41 +405,21 @@ class _FollowingScreenState extends ConsumerState<FollowingScreen> {
     }
 
     return Expanded(
-      child: ListView.separated(
+      child: RefreshIndicator(
+        onRefresh: () async {
+          final uid = state.followingList.currentUserUid ?? _ownerUid;
+          if (uid != null && uid.isNotEmpty) {
+            await controller.loadFollowing(uid);
+          }
+        },
+        child: ListView.separated(
         padding: const EdgeInsets.symmetric(
           horizontal: PostgramSpacing.screenPaddingHorizontal,
         ),
-        itemCount:
-            state.filteredUsers.length + (state.followingList.hasMore ? 1 : 0),
+        itemCount: state.filteredUsers.length,
         separatorBuilder: (context, index) =>
             const SizedBox(height: PostgramSpacing.space2),
         itemBuilder: (context, index) {
-          if (index == state.filteredUsers.length) {
-            if (state.followingList.isLoadingMore) {
-              return const Center(
-                child: Padding(
-                  padding: EdgeInsets.all(16),
-                  child: CircularProgressIndicator(),
-                ),
-              );
-            }
-            return Center(
-              child: TextButton.icon(
-                onPressed: controller.loadMoreFollowing,
-                icon: Icon(
-                  state.followingList.error == null
-                      ? Icons.expand_more_rounded
-                      : Icons.refresh_rounded,
-                ),
-                label: Text(
-                  state.followingList.error == null
-                      ? 'Load more accounts'
-                      : 'Retry loading accounts',
-                ),
-              ),
-            );
-          }
-
           final user = state.filteredUsers[index];
           return _buildFollowingUserItem(
             context,
@@ -446,6 +429,7 @@ class _FollowingScreenState extends ConsumerState<FollowingScreen> {
             canManage,
           );
         },
+      ),
       ),
     );
   }
