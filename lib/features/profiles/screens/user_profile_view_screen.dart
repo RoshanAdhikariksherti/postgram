@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,7 +9,6 @@ import 'package:go_router/go_router.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 import 'package:postgram/features/followers/repositories/follow_repository.dart';
 import 'package:postgram/features/profiles/repositories/profile_repository.dart';
-import 'package:postgram/features/profiles/models/profile_media_model.dart';
 import 'package:postgram/features/profiles/widgets/profile_media_grid_item.dart';
 import 'package:postgram/features/reels/providers/reel_providers.dart';
 import 'package:postgram/features/reels/models/reel_model.dart';
@@ -163,13 +164,15 @@ class _UserProfileViewScreenState extends ConsumerState<UserProfileViewScreen> {
         ),
         data: (profile) {
           final p = profile;
-          return SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _buildHeader(p),
-                // Keep the section tabs reachable on narrow screens.
-                Container(
+          // CustomScrollView + slivers so the tab content lays out lazily
+          // inside the shared scroll viewport (a shrinkWrap list in a
+          // SingleChildScrollView builds every child eagerly → scroll jank).
+          return CustomScrollView(
+            slivers: [
+              SliverToBoxAdapter(child: _buildHeader(p)),
+              // Keep the section tabs reachable on narrow screens.
+              SliverToBoxAdapter(
+                child: Container(
                   color: context.palette.surface,
                   child: SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
@@ -183,10 +186,12 @@ class _UserProfileViewScreenState extends ConsumerState<UserProfileViewScreen> {
                     ),
                   ),
                 ),
-                Divider(height: 1, color: context.palette.border),
-                _buildTabContent(),
-              ],
-            ),
+              ),
+              SliverToBoxAdapter(
+                child: Divider(height: 1, color: context.palette.border),
+              ),
+              ..._buildTabContent(),
+            ],
           );
         },
       ),
@@ -306,11 +311,11 @@ class _UserProfileViewScreenState extends ConsumerState<UserProfileViewScreen> {
           ],
           Row(
             children: [
-              _stat('${p?.followersCount ?? 0}', 'Followers'),
+              Expanded(child: _stat('${p?.followersCount ?? 0}', 'Followers')),
               SizedBox(width: 24),
-              _stat('${p?.followingCount ?? 0}', 'Following'),
+              Expanded(child: _stat('${p?.followingCount ?? 0}', 'Following')),
               SizedBox(width: 24),
-              _stat('${p?.postsCount ?? 0}', 'Posts'),
+              Expanded(child: _stat('${p?.postsCount ?? 0}', 'Posts')),
             ],
           ),
           SizedBox(height: 16),
@@ -407,9 +412,12 @@ class _UserProfileViewScreenState extends ConsumerState<UserProfileViewScreen> {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Text(
-                isFollowing ? 'Following' : 'Follow',
-                style: TextStyle(fontWeight: FontWeight.w700),
+              Flexible(
+                child: Text(
+                  isFollowing ? 'Following' : 'Follow',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
               ),
               SizedBox(width: 4),
               Icon(
@@ -424,7 +432,7 @@ class _UserProfileViewScreenState extends ConsumerState<UserProfileViewScreen> {
     );
   }
 
-  Widget _buildTabContent() {
+  List<Widget> _buildTabContent() {
     switch (_selectedTabIndex) {
       case 0:
         return _postsList(ref.watch(profilePostsProvider(_uid)));
@@ -440,7 +448,7 @@ class _UserProfileViewScreenState extends ConsumerState<UserProfileViewScreen> {
     }
   }
 
-  Widget _mediaGrid(
+  List<Widget> _mediaGrid(
     AsyncValue<List<PostModel>> postsAsync,
     AsyncValue<List<ReelModel>> reelsAsync,
   ) {
@@ -448,106 +456,150 @@ class _UserProfileViewScreenState extends ConsumerState<UserProfileViewScreen> {
     final reels = reelsAsync.valueOrNull;
     if ((posts == null && postsAsync.isLoading) ||
         (reels == null && reelsAsync.isLoading)) {
-      return Padding(
-        padding: const EdgeInsets.all(32),
-        child: Center(
-          child: CircularProgressIndicator(color: context.palette.brand),
+      return [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.all(32),
+            child: Center(
+              child: CircularProgressIndicator(color: context.palette.brand),
+            ),
+          ),
         ),
-      );
+      ];
     }
     if (posts == null && reels == null) {
-      return Padding(
-        padding: const EdgeInsets.all(32),
-        child: Center(
-          child: Text(
-            'Could not load profile media.',
-            style: TextStyle(color: context.palette.textSecondary),
+      return [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.all(32),
+            child: Center(
+              child: Text(
+                'Could not load profile media.',
+                style: TextStyle(color: context.palette.textSecondary),
+              ),
+            ),
           ),
         ),
-      );
+      ];
     }
-    final media = [
-      ...profileMediaFromPosts(posts ?? const []),
-      ...profileMediaFromReels(reels ?? const []),
-    ]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    final media = ref.watch(profileMediaProvider(_uid));
     if (media.isEmpty) {
-      return Padding(
-        padding: const EdgeInsets.all(32),
-        child: Center(
-          child: Text(
-            'No photos, GIFs, videos or reels yet.',
-            style: TextStyle(color: context.palette.textSecondary),
+      return [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.all(32),
+            child: Center(
+              child: Text(
+                'No photos, GIFs, videos or reels yet.',
+                style: TextStyle(color: context.palette.textSecondary),
+              ),
+            ),
           ),
         ),
-      );
+      ];
     }
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      padding: const EdgeInsets.all(4),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 3,
-        crossAxisSpacing: 4,
-        mainAxisSpacing: 4,
-      ),
-      itemCount: media.length,
-      itemBuilder: (context, i) {
-        final item = media[i];
-        return ProfileMediaGridItem(
-          media: item,
-          onTap: () => context.push(
-            item.isReel
-                ? '/reels/${Uri.encodeComponent(item.postId)}'
-                : '/post/${Uri.encodeComponent(item.postId)}',
+    return [
+      SliverPadding(
+        padding: const EdgeInsets.all(4),
+        sliver: SliverGrid(
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 3,
+            crossAxisSpacing: 4,
+            mainAxisSpacing: 4,
           ),
-        );
-      },
-    );
+          delegate: SliverChildBuilderDelegate(
+            (context, i) {
+              if (i >= media.length - 3) {
+                unawaited(
+                  ref.read(profilePostsProvider(_uid).notifier).loadMore(),
+                );
+                unawaited(
+                  ref.read(userReelsProvider(_uid).notifier).loadMore(),
+                );
+              }
+              final item = media[i];
+              return ProfileMediaGridItem(
+                media: item,
+                onTap: () => context.push(
+                  item.isReel
+                      ? '/reels/${Uri.encodeComponent(item.postId)}'
+                      : '/post/${Uri.encodeComponent(item.postId)}',
+                ),
+              );
+            },
+            childCount: media.length,
+          ),
+        ),
+      ),
+    ];
   }
 
-  Widget _followersList(AsyncValue<List<UserProfile>> async) {
+  List<Widget> _followersList(AsyncValue<List<UserProfile>> async) {
     return async.when(
-      loading: () => Padding(
-        padding: const EdgeInsets.all(32),
-        child: Center(
-          child: CircularProgressIndicator(color: context.palette.brand),
-        ),
-      ),
-      error: (e, _) => Padding(
-        padding: const EdgeInsets.all(32),
-        child: Center(
-          child: Text(
-            'Could not load followers.',
-            style: TextStyle(color: context.palette.textSecondary),
+      loading: () => [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.all(32),
+            child: Center(
+              child: CircularProgressIndicator(color: context.palette.brand),
+            ),
           ),
         ),
-      ),
-      data: (followers) => followers.isEmpty
-          ? Padding(
-              padding: const EdgeInsets.all(32),
-              child: Center(
-                child: Text(
-                  'No followers yet.',
-                  style: TextStyle(color: context.palette.textSecondary),
+      ],
+      error: (e, _) => [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.all(32),
+            child: Center(
+              child: Text(
+                'Could not load followers.',
+                style: TextStyle(color: context.palette.textSecondary),
+              ),
+            ),
+          ),
+        ),
+      ],
+      data: (followers) {
+        if (followers.isEmpty) {
+          return [
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.all(32),
+                child: Center(
+                  child: Text(
+                    'No followers yet.',
+                    style: TextStyle(color: context.palette.textSecondary),
+                  ),
                 ),
               ),
-            )
-          : Column(
-              children: followers
-                  .map(
-                    (user) => ListTile(
+            ),
+          ];
+        }
+        // Lazily built sliver: a user with hundreds of followers no longer
+        // builds every ListTile + decodes every avatar up front.
+        return [
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            sliver: SliverList(
+              delegate: SliverChildBuilderDelegate(
+                (context, i) {
+                  final user = followers[i];
+                  final hasPhoto = (user.photoUrl ?? '').isNotEmpty;
+                  return RepaintBoundary(
+                    child: ListTile(
                       onTap: () => context.push('/profile/${user.uid}'),
                       leading: CircleAvatar(
                         backgroundColor: context.palette.brand,
-                        backgroundImage: (user.photoUrl ?? '').isNotEmpty
-                            ? NetworkImage(user.photoUrl!)
+                        backgroundImage: hasPhoto
+                            ? CachedNetworkImageProvider(
+                                user.photoUrl!,
+                                maxWidth: 120,
+                                maxHeight: 120,
+                              )
                             : null,
-                        child: (user.photoUrl ?? '').isNotEmpty
+                        child: hasPhoto
                             ? null
-                            : Icon(
-                                Icons.person,
-                                color: context.palette.onBrand,
-                              ),
+                            : Icon(Icons.person, color: context.palette.onBrand),
                       ),
                       title: Text(
                         user.displayNameOrUsername,
@@ -563,88 +615,132 @@ class _UserProfileViewScreenState extends ConsumerState<UserProfileViewScreen> {
                             )
                           : null,
                     ),
-                  )
-                  .toList(),
-            ),
-    );
-  }
-
-  Widget _postsList(AsyncValue<List<PostModel>> async) {
-    return async.when(
-      loading: () => Padding(
-        padding: EdgeInsets.all(32),
-        child: Center(
-          child: CircularProgressIndicator(color: context.palette.brand),
-        ),
-      ),
-      error: (e, _) => Padding(
-        padding: EdgeInsets.all(32),
-        child: Center(
-          child: Text(
-            'Could not load posts.',
-            style: TextStyle(color: context.palette.textSecondary),
-          ),
-        ),
-      ),
-      data: (posts) {
-        if (posts.isEmpty) {
-          return Padding(
-            padding: EdgeInsets.all(32),
-            child: Center(
-              child: Text(
-                'No posts yet.',
-                style: TextStyle(color: context.palette.textSecondary),
+                  );
+                },
+                childCount: followers.length,
               ),
             ),
-          );
-        }
-        return ListView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          padding: EdgeInsets.symmetric(vertical: 8),
-          itemCount: posts.length,
-          itemBuilder: (context, i) => _feedPostCard(posts[i]),
-        );
+          ),
+        ];
       },
     );
   }
 
-  Widget _repliesList(AsyncValue<List<CommentModel>> async) {
+  List<Widget> _postsList(AsyncValue<List<PostModel>> async) {
     return async.when(
-      loading: () => Padding(
-        padding: EdgeInsets.all(32),
-        child: Center(
-          child: CircularProgressIndicator(color: context.palette.brand),
-        ),
-      ),
-      error: (e, _) => Padding(
-        padding: EdgeInsets.all(32),
-        child: Center(
-          child: Text(
-            'Could not load replies.',
-            style: TextStyle(color: context.palette.textSecondary),
+      loading: () => [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.all(32),
+            child: Center(
+              child: CircularProgressIndicator(color: context.palette.brand),
+            ),
           ),
         ),
-      ),
-      data: (replies) {
-        if (replies.isEmpty) {
-          return Padding(
-            padding: EdgeInsets.all(32),
+      ],
+      error: (e, _) => [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.all(32),
             child: Center(
               child: Text(
-                'No replies yet.',
+                'Could not load posts.',
                 style: TextStyle(color: context.palette.textSecondary),
               ),
             ),
-          );
+          ),
+        ),
+      ],
+      data: (posts) {
+        if (posts.isEmpty) {
+          return [
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.all(32),
+                child: Center(
+                  child: Text(
+                    'No posts yet.',
+                    style: TextStyle(color: context.palette.textSecondary),
+                  ),
+                ),
+              ),
+            ),
+          ];
         }
-        return ListView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          padding: EdgeInsets.symmetric(vertical: 8),
-          itemCount: replies.length,
-          itemBuilder: (context, i) => _replyCard(replies[i]),
-        );
+        return [
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            sliver: SliverList(
+              delegate: SliverChildBuilderDelegate(
+                (context, i) {
+                  if (i >= posts.length - 3) {
+                    unawaited(
+                      ref.read(profilePostsProvider(_uid).notifier).loadMore(),
+                    );
+                  }
+                  return RepaintBoundary(child: _feedPostCard(posts[i]));
+                },
+                childCount: posts.length,
+              ),
+            ),
+          ),
+        ];
+      },
+    );
+  }
+
+  List<Widget> _repliesList(AsyncValue<List<CommentModel>> async) {
+    return async.when(
+      loading: () => [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.all(32),
+            child: Center(
+              child: CircularProgressIndicator(color: context.palette.brand),
+            ),
+          ),
+        ),
+      ],
+      error: (e, _) => [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.all(32),
+            child: Center(
+              child: Text(
+                'Could not load replies.',
+                style: TextStyle(color: context.palette.textSecondary),
+              ),
+            ),
+          ),
+        ),
+      ],
+      data: (replies) {
+        if (replies.isEmpty) {
+          return [
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.all(32),
+                child: Center(
+                  child: Text(
+                    'No replies yet.',
+                    style: TextStyle(color: context.palette.textSecondary),
+                  ),
+                ),
+              ),
+            ),
+          ];
+        }
+        return [
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            sliver: SliverList(
+              delegate: SliverChildBuilderDelegate(
+                (context, i) => RepaintBoundary(child: _replyCard(replies[i])),
+                childCount: replies.length,
+              ),
+            ),
+          ),
+        ];
       },
     );
   }

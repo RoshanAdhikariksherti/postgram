@@ -3,7 +3,6 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:postgram/core/design_system/components/postgram_nav_bar.dart';
 import 'package:postgram/features/followers/repositories/follow_repository.dart';
 import 'package:postgram/features/profiles/repositories/profile_repository.dart';
 import 'package:postgram/shared/utils/share_utils.dart';
@@ -449,7 +448,6 @@ class BlockedProfileScreen extends ConsumerWidget {
           ],
         ),
       ),
-      bottomNavigationBar: const PostgramNavHost(activeIndex: 4),
     );
   }
 

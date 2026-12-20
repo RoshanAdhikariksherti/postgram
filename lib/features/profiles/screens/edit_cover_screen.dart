@@ -1,4 +1,6 @@
+import 'package:postgram/core/services/storage/media_compression_service.dart';
 import 'package:postgram/core/services/storage/media_storage_service.dart';
+import 'package:postgram/core/widgets/media_size_guard.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -23,20 +25,10 @@ class _EditCoverScreenState extends ConsumerState<EditCoverScreen> {
   final ImagePicker _imagePicker = ImagePicker();
   Uint8List? _pickedCoverBytes;
   String? _pickedCoverMimeType;
-  int _selectedFrameIndex = -1;
   String? _existingCoverUrl;
   bool _usingCurrentCover = true;
   bool _isSavingCover = false;
   bool _isRemovingCover = false;
-
-  final List<String> _frames = [
-    'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?w=500',
-    'https://images.unsplash.com/photo-1519046904884-53103b34b206?w=500',
-    'https://images.unsplash.com/photo-1500382017468-9049fed747ef?w=500',
-    'https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?w=500',
-    'https://images.unsplash.com/photo-1447752875215-b2761acb3c5d?w=500',
-    'https://images.unsplash.com/photo-1518495973542-4542c06a5843?w=500',
-  ];
 
   @override
   void initState() {
@@ -68,9 +60,6 @@ class _EditCoverScreenState extends ConsumerState<EditCoverScreen> {
     if (_usingCurrentCover && currentUrl != null && currentUrl.isNotEmpty) {
       return NetworkImage(currentUrl);
     }
-    if (_selectedFrameIndex >= 0) {
-      return NetworkImage(_frames[_selectedFrameIndex]);
-    }
     return null;
   }
 
@@ -91,7 +80,15 @@ class _EditCoverScreenState extends ConsumerState<EditCoverScreen> {
         maxWidth: 2560,
         maxHeight: 2560,
       );
-      if (file == null) return;
+      if (file == null || !mounted) return;
+      if (rejectOversizedMedia(
+        context,
+        file,
+        maxBytes: MediaSizeLimits.avatarMaxImageBytes,
+        mediaLabel: 'cover photo',
+      )) {
+        return;
+      }
       final bytes = await file.readAsBytes();
       if (bytes.isEmpty) throw StateError('The selected image is empty.');
       if (!mounted) return;
@@ -99,7 +96,6 @@ class _EditCoverScreenState extends ConsumerState<EditCoverScreen> {
         _pickedCoverBytes = bytes;
         _pickedCoverMimeType = file.mimeType;
         _usingCurrentCover = false;
-        _selectedFrameIndex = -1;
       });
     } catch (error) {
       if (!mounted) return;
@@ -125,14 +121,10 @@ class _EditCoverScreenState extends ConsumerState<EditCoverScreen> {
       if (current == null) throw StateError('Your profile could not be found.');
       var coverUrl = _existingCoverUrl;
       if (!_usingCurrentCover && _pickedCoverBytes == null) {
-        if (_selectedFrameIndex < 0) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-                content: Text('Choose a photo or cover frame first.')),
-          );
-          return;
-        }
-        coverUrl = _frames[_selectedFrameIndex];
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Choose a cover photo first.')),
+        );
+        return;
       }
       final imageBytes = _pickedCoverBytes;
       if (imageBytes != null) {
@@ -142,13 +134,14 @@ class _EditCoverScreenState extends ConsumerState<EditCoverScreen> {
           folder: 'covers/$uid',
           fileName: 'cover_${DateTime.now().millisecondsSinceEpoch}.$extension',
           contentType: _pickedCoverMimeType ?? 'image/jpeg',
+          maxBytes: MediaSizeLimits.avatarMaxImageBytes,
         );
         coverUrl = result.url;
         if (!mounted) return;
       }
       if (coverUrl == null || coverUrl.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Choose a photo or cover frame first.')),
+          const SnackBar(content: Text('Choose a cover photo first.')),
         );
         return;
       }
@@ -315,55 +308,7 @@ class _EditCoverScreenState extends ConsumerState<EditCoverScreen> {
 
             SizedBox(height: 20),
 
-            // Section Header: Cover Frame
-            Text(
-              'Cover Frame',
-              style: TextStyle(
-                color: context.palette.textPrimary,
-                fontSize: 15,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            SizedBox(height: 10),
 
-            // Horizontal Frame Selector Carousel
-            SizedBox(
-              height: 70,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: _frames.length,
-                separatorBuilder: (_, __) => SizedBox(width: 8),
-                itemBuilder: (context, index) {
-                  final isSelected =
-                      !_usingCurrentCover && _selectedFrameIndex == index;
-                  return GestureDetector(
-                    onTap: () => setState(() {
-                      _selectedFrameIndex = index;
-                      _pickedCoverBytes = null;
-                      _pickedCoverMimeType = null;
-                      _usingCurrentCover = false;
-                    }),
-                    child: Container(
-                      width: 70,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color:
-                              isSelected ? context.palette.brand : Colors.transparent,
-                          width: 2.5,
-                        ),
-                        image: DecorationImage(
-                          image: NetworkImage(_frames[index]),
-                          fit: BoxFit.cover,
-                        ),
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-
-            SizedBox(height: 14),
 
             // Drag hint
             Center(
@@ -400,12 +345,15 @@ class _EditCoverScreenState extends ConsumerState<EditCoverScreen> {
                         Icon(Icons.image_outlined,
                             color: Colors.white, size: 20),
                         SizedBox(width: 8),
-                        Text(
-                          'Choose from Gallery',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
+                        Flexible(
+                          child: Text(
+                            'Choose from Gallery',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                         ),
                         SizedBox(width: 6),
@@ -482,12 +430,15 @@ class _EditCoverScreenState extends ConsumerState<EditCoverScreen> {
                         Icon(Icons.remove_circle_outline,
                             color: Color(0xFFEF4444), size: 20),
                         SizedBox(width: 8),
-                        Text(
-                          'Remove Cover',
-                          style: TextStyle(
-                            color: Color(0xFFEF4444),
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
+                        Flexible(
+                          child: Text(
+                            'Remove Cover',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: Color(0xFFEF4444),
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
                         SizedBox(width: 6),

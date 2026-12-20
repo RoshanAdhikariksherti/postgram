@@ -1,6 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
-import 'package:postgram/core/design_system/components/postgram_nav_bar.dart';
 import 'package:postgram/shared/utils/share_utils.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -50,10 +51,7 @@ class _ProfileMediaScreenState extends ConsumerState<ProfileMediaScreen> {
     final loading =
         (posts == null && postsAsync.isLoading) ||
         (reels == null && reelsAsync.isLoading);
-    final media = [
-      ...profileMediaFromPosts(posts ?? const []),
-      ...profileMediaFromReels(reels ?? const []),
-    ]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    final media = ref.watch(profileMediaProvider(widget.uid));
 
     return Scaffold(
       backgroundColor: context.palette.background,
@@ -131,7 +129,6 @@ class _ProfileMediaScreenState extends ConsumerState<ProfileMediaScreen> {
                 ],
               ),
             ),
-      bottomNavigationBar: const PostgramNavHost(activeIndex: 4),
     );
   }
 
@@ -208,6 +205,14 @@ class _ProfileMediaScreenState extends ConsumerState<ProfileMediaScreen> {
         ),
         itemCount: mediaList.length,
         itemBuilder: (context, index) {
+          if (index >= mediaList.length - 6) {
+            unawaited(
+              ref.read(profilePostsProvider(widget.uid).notifier).loadMore(),
+            );
+            unawaited(
+              ref.read(userReelsProvider(widget.uid).notifier).loadMore(),
+            );
+          }
           final media = mediaList[index];
           return ProfileMediaGridItem(
             media: media,

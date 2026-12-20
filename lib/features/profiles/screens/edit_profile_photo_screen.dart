@@ -10,8 +10,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 import 'package:postgram/features/profiles/repositories/profile_repository.dart';
 import 'package:postgram/core/design_system/icons.dart';
-
 import 'package:postgram/core/design_system/typography.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
+import 'package:postgram/core/widgets/media_size_guard.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 
 /// ============================================================================
@@ -60,7 +61,15 @@ class _EditProfilePhotoScreenState
         imageQuality: 90,
       );
 
-      if (pickedFile != null) {
+      if (pickedFile != null && mounted) {
+        if (rejectOversizedMedia(
+          context,
+          pickedFile,
+          maxBytes: MediaSizeLimits.avatarMaxImageBytes,
+          mediaLabel: 'photo',
+        )) {
+          return;
+        }
         setState(() {
           _selectedImage = File(pickedFile.path);
           _scale = 1.0;
@@ -88,7 +97,15 @@ class _EditProfilePhotoScreenState
         preferredCameraDevice: CameraDevice.front,
       );
 
-      if (pickedFile != null) {
+      if (pickedFile != null && mounted) {
+        if (rejectOversizedMedia(
+          context,
+          pickedFile,
+          maxBytes: MediaSizeLimits.avatarMaxImageBytes,
+          mediaLabel: 'photo',
+        )) {
+          return;
+        }
         setState(() {
           _selectedImage = File(pickedFile.path);
           _scale = 1.0;
@@ -479,7 +496,7 @@ class _EditProfilePhotoScreenState
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        width: 100,
+        width: 80,
         padding: const EdgeInsets.symmetric(vertical: PostgramSpacing.space2),
         child: Column(
           mainAxisSize: MainAxisSize.min,

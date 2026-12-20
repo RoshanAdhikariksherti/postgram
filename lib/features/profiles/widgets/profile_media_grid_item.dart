@@ -171,14 +171,10 @@ class ProfileMediaGridItem extends StatelessWidget {
         fit: BoxFit.cover,
         width: double.infinity,
         height: double.infinity,
+        memCacheWidth: 400,
+        maxWidthDiskCache: 720,
         placeholder: (context, url) => Container(
           color: _tileBg(context),
-          child: Center(
-            child: CircularProgressIndicator(
-              color: context.palette.brand,
-              strokeWidth: 2,
-            ),
-          ),
         ),
         errorWidget: (context, url, error) => Container(
           color: _tileBg(context),
@@ -216,14 +212,10 @@ class ProfileMediaGridItem extends StatelessWidget {
         fit: BoxFit.cover,
         width: double.infinity,
         height: double.infinity,
+        memCacheWidth: 400,
+        maxWidthDiskCache: 720,
         placeholder: (context, url) => Container(
           color: _tileBg(context),
-          child: Center(
-            child: CircularProgressIndicator(
-              color: context.palette.brand,
-              strokeWidth: 2,
-            ),
-          ),
         ),
         errorWidget: (context, url, error) => Container(
           color: _tileBg(context),
@@ -247,14 +239,10 @@ class ProfileMediaGridItem extends StatelessWidget {
         fit: BoxFit.cover,
         width: double.infinity,
         height: double.infinity,
+        memCacheWidth: 400,
+        maxWidthDiskCache: 720,
         placeholder: (context, url) => Container(
           color: _tileBg(context),
-          child: Center(
-            child: CircularProgressIndicator(
-              color: context.palette.brand,
-              strokeWidth: 2,
-            ),
-          ),
         ),
         errorWidget: (context, url, error) => Container(
           color: _tileBg(context),

@@ -2,7 +2,8 @@ import 'dart:io';
 import 'package:postgram/core/design_system/postgram_spacing.dart';
 import 'package:flutter/material.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
-import 'package:postgram/core/design_system/components/postgram_nav_bar.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
+import 'package:postgram/core/widgets/media_size_guard.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -93,14 +94,30 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
 
   Future<void> _pickAvatar() async {
     final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
-    if (picked != null) {
+    if (picked != null && mounted) {
+      if (rejectOversizedMedia(
+        context,
+        picked,
+        maxBytes: MediaSizeLimits.avatarMaxImageBytes,
+        mediaLabel: 'photo',
+      )) {
+        return;
+      }
       setState(() => _avatarFile = File(picked.path));
     }
   }
 
   Future<void> _pickCover() async {
     final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
-    if (picked != null) {
+    if (picked != null && mounted) {
+      if (rejectOversizedMedia(
+        context,
+        picked,
+        maxBytes: MediaSizeLimits.avatarMaxImageBytes,
+        mediaLabel: 'cover photo',
+      )) {
+        return;
+      }
       setState(() => _coverFile = File(picked.path));
     }
   }
@@ -291,9 +308,12 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
           onPressed: () => Navigator.pop(context),
         ),
         title: AppBarTitleWithLogo(
-          child: Text(
-            'Edit Profile',
-            style: PostgramTypography.heading3Style(context, color: textColor),
+          child: Flexible(
+            child: Text(
+              'Edit Profile',
+              overflow: TextOverflow.ellipsis,
+              style: PostgramTypography.heading3Style(context, color: textColor),
+            ),
           ),
         ),
         centerTitle: true,
@@ -340,7 +360,6 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
           ],
         ),
       ),
-      bottomNavigationBar: const PostgramNavHost(activeIndex: 4),
     );
   }
 
@@ -544,8 +563,9 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
           const SizedBox(width: PostgramSpacing.space3),
 
           // Change Profile Photo button
-          GestureDetector(
-            onTap: _pickAvatar,
+          Flexible(
+            child: GestureDetector(
+              onTap: _pickAvatar,
             child: Container(
               padding: const EdgeInsets.symmetric(
                 horizontal: PostgramSpacing.space3,
@@ -560,17 +580,21 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
                 children: [
                   Icon(Icons.camera_alt_rounded, color: Colors.white, size: 16),
                   SizedBox(width: PostgramSpacing.space1),
-                  Text(
-                    'Change Profile Photo',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w500,
+                  Flexible(
+                    child: Text(
+                      'Change Profile Photo',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                      ),
                     ),
                   ),
                 ],
               ),
             ),
+          ),
           ),
         ],
       ),
@@ -716,13 +740,17 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                'Include http:// for external links',
-                style: PostgramTypography.captionStyle(
-                  context,
-                  color: subtitleColor,
+              Expanded(
+                child: Text(
+                  'Include http:// for external links',
+                  overflow: TextOverflow.ellipsis,
+                  style: PostgramTypography.captionStyle(
+                    context,
+                    color: subtitleColor,
+                  ),
                 ),
               ),
+              const SizedBox(width: 8),
               Text(
                 '$_bioCharCount/$_maxBioLength',
                 style: TextStyle(

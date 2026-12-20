@@ -1,10 +1,13 @@
 import 'dart:io';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:postgram/core/services/storage/cloudinary_admin_client.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
 import 'package:postgram/core/services/storage/media_storage_service.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:postgram/core/config/app_constants.dart';
 import 'package:postgram/features/posts/repositories/post_repository.dart';
+import 'package:postgram/features/profiles/models/profile_media_model.dart';
+import 'package:postgram/features/reels/providers/reel_providers.dart';
 import 'package:postgram/shared/models/comment_model.dart';
 import 'package:postgram/shared/models/post_model.dart';
 import 'package:postgram/shared/models/user_profile.dart';
@@ -292,6 +295,7 @@ class ProfileRepository {
       imageFile,
       folder: '$path/$uid',
       fileName: '${DateTime.now().millisecondsSinceEpoch}.jpg',
+      maxBytes: MediaSizeLimits.avatarMaxImageBytes,
     );
     return result.url;
   }
@@ -438,20 +442,85 @@ class ProfileRepository {
 
 /// Live profile stream keyed by uid, used by navigation chrome (sidebar,
 /// drawer) to render the signed-in user's avatar and identity.
-final profileStreamProvider = StreamProvider.family<UserProfile?, String>((
-  ref,
-  uid,
-) {
+final profileStreamProvider = StreamProvider.autoDispose
+    .family<UserProfile?, String>((ref, uid) {
   if (uid.isEmpty) return Stream.value(null);
   return ref.watch(profileRepositoryProvider).streamUserProfile(uid);
 });
 
 /// Firestore-backed content for the active profile tabs, keyed by routed UID.
-final profilePostsProvider = StreamProvider.autoDispose
-    .family<List<PostModel>, String>((ref, uid) {
-      return ref
-          .watch(postRepositoryProvider)
-          .streamSharedPostsByUser(uid, limit: 500);
+///
+/// Paginated: only the first page ([ProfilePostsNotifier.pageSize]) is fetched
+/// per profile open instead of 500 docs at once. Call
+/// `ref.read(profilePostsProvider(uid).notifier).loadMore()` as the user scrolls
+/// to the end; `ref.invalidate(profilePostsProvider(uid))` reloads page one.
+final profilePostsProvider = AsyncNotifierProvider.family
+    .autoDispose<ProfilePostsNotifier, List<PostModel>, String>(
+      ProfilePostsNotifier.new,
+    );
+
+class ProfilePostsNotifier
+    extends AutoDisposeFamilyAsyncNotifier<List<PostModel>, String> {
+  static const int pageSize = 30;
+
+  DocumentSnapshot<Map<String, dynamic>>? _cursor;
+  bool _hasMore = true;
+  bool _loadingMore = false;
+
+  @override
+  Future<List<PostModel>> build(String arg) async {
+    _cursor = null;
+    _hasMore = true;
+    _loadingMore = false;
+    final page = await ref
+        .watch(postRepositoryProvider)
+        .getSharedPostsByUserPage(arg, pageSize: pageSize);
+    _cursor = page.cursor;
+    _hasMore = page.hasMore;
+    return page.posts;
+  }
+
+  Future<void> loadMore() async {
+    if (_loadingMore || !_hasMore || arg.isEmpty) return;
+    _loadingMore = true;
+    try {
+      final page = await ref
+          .read(postRepositoryProvider)
+          .getSharedPostsByUserPage(
+            arg,
+            pageSize: pageSize,
+            before: _cursor,
+          );
+      final current = state.valueOrNull ?? const <PostModel>[];
+      final seen = current.map((p) => p.id).toSet();
+      final merged = [
+        ...current,
+        ...page.posts.where((p) => seen.add(p.id)),
+      ];
+      _cursor = page.cursor ?? _cursor;
+      _hasMore = page.hasMore;
+      state = AsyncValue.data(merged);
+    } finally {
+      _loadingMore = false;
+    }
+  }
+}
+
+/// Merged, newest-first media list for a profile's Media tab.
+///
+/// A derived provider so the posts+reels merge and sort is computed ONCE per
+/// (posts, reels) change and cached by Riverpod — not re-sorted on every widget
+/// rebuild (scroll, follow-state setState, tab repaint). Recomputes only when
+/// [profilePostsProvider] or [userReelsProvider] emits new data.
+final profileMediaProvider = Provider.autoDispose
+    .family<List<ProfileMedia>, String>((ref, uid) {
+      final posts = ref.watch(profilePostsProvider(uid)).valueOrNull;
+      final reels = ref.watch(userReelsProvider(uid)).valueOrNull;
+      if (posts == null && reels == null) return const <ProfileMedia>[];
+      return [
+        ...profileMediaFromPosts(posts ?? const []),
+        ...profileMediaFromReels(reels ?? const []),
+      ]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     });
 
 final profileRepliesProvider = StreamProvider.autoDispose

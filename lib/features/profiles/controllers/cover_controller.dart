@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:postgram/core/config/app_constants.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
 import 'package:postgram/core/services/storage/media_storage_service.dart';
 import 'package:postgram/features/profiles/models/cover_model.dart';
 
@@ -56,6 +57,15 @@ class CoverEditorController extends StateNotifier<CoverEditorState> {
 
       if (image != null) {
         final file = File(image.path);
+        final sizeError = MediaSizeGuard.checkFile(
+          file,
+          maxBytes: MediaSizeLimits.avatarMaxImageBytes,
+          mediaLabel: 'cover photo',
+        );
+        if (sizeError != null) {
+          state = state.copyWith(error: sizeError);
+          return;
+        }
         setImageFile(file);
       }
     } catch (e) {
@@ -158,6 +168,7 @@ class CoverEditorController extends StateNotifier<CoverEditorState> {
             file,
             folder: 'covers/$uid',
             fileName: 'cover_${DateTime.now().millisecondsSinceEpoch}.jpg',
+            maxBytes: MediaSizeLimits.avatarMaxImageBytes,
           );
           coverUrl = result.url;
         }

@@ -71,13 +71,16 @@ class _ProfileRepliesScreenState extends ConsumerState<ProfileRepliesScreen> {
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
-              profile?.displayNameOrUsername ?? '',
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w800,
+            Flexible(
+              child: Text(
+                profile?.displayNameOrUsername ?? '',
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
                 color: context.palette.textPrimary,
               ),
+            ),
             ),
             if (profile?.isVerified ?? false) ...[
               SizedBox(width: 6),
@@ -93,7 +96,9 @@ class _ProfileRepliesScreenState extends ConsumerState<ProfileRepliesScreen> {
           ),
         ],
         bottom: PreferredSize(
-          preferredSize: Size.fromHeight(48),
+          preferredSize: Size.fromHeight(
+            27 + 15 * 1.4 * MediaQuery.textScalerOf(context).scale(1.0),
+          ),
           child: Container(
             color: context.palette.surface,
             child: Row(
@@ -146,6 +151,7 @@ class _ProfileRepliesScreenState extends ConsumerState<ProfileRepliesScreen> {
       child: InkWell(
         onTap: isSelected ? null : () => context.go(route),
         child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
             Padding(
               padding: EdgeInsets.symmetric(vertical: 12),

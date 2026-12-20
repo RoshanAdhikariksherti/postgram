@@ -6,7 +6,6 @@ import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:postgram/core/config/app_constants.dart';
-import 'package:postgram/core/design_system/components/postgram_nav_bar.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 import 'package:postgram/features/profiles/repositories/profile_repository.dart';
 import 'package:postgram/shared/models/post_model.dart';
@@ -156,7 +155,6 @@ class PinnedPostsScreen extends ConsumerWidget {
           ),
         ],
       ),
-      bottomNavigationBar: const PostgramNavHost(activeIndex: 4),
     );
   }
 
