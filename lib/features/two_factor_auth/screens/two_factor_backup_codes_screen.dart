@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:go_router/go_router.dart';
 import 'package:postgram/core/utils/constants.dart';
 import 'package:postgram/core/widgets/app_scaffold.dart';
 import 'package:postgram/features/two_factor_auth/cubits/two_factor_auth_cubit.dart';
@@ -310,7 +311,14 @@ class _TwoFactorBackupCodesScreenState
     });
   }
 
-  void _completeSetup() {
-    _cubit.completeSetupWithBackupCodes();
+  Future<void> _completeSetup() async {
+    await _cubit.completeSetupWithBackupCodes();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Two-Factor Authentication setup complete!'),
+      ),
+    );
+    context.go('/settings/two-factor/manage');
   }
 }

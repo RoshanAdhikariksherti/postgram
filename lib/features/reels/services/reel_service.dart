@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
 import 'package:postgram/core/services/storage/media_storage_service.dart';
 import 'package:video_player/video_player.dart';
 import 'package:postgram/features/reels/repositories/reel_repository.dart';
@@ -22,9 +24,17 @@ class ReelService {
   // ===========================================================================
 
   /// Create a new reel from a video file
+  ///
+  /// [videoBytes]/[thumbnailBytes] are the web path: browsers expose picked
+  /// media as blob URLs instead of local files, so the bytes are read with the
+  /// Fetch API and uploaded directly.
   Future<ReelModel> createReelFromFile({
     required File videoFile,
+    Uint8List? videoBytes,
+    String? videoName,
     File? thumbnailFile,
+    Uint8List? thumbnailBytes,
+    int? durationSeconds,
     String? title,
     String? caption,
     List<String>? hashtags,
@@ -39,6 +49,8 @@ class ReelService {
     String? location,
     String privacySetting = 'public',
     File? coverImageFile,
+    String? duetOfReelId,
+    String? replyToCommentId,
     Function(double progress)? onUploadProgress,
   }) async {
     try {
@@ -48,16 +60,30 @@ class ReelService {
         throw StateError('Sign in to upload a reel.');
       }
       // Upload the reel video directly to Cloudinary.
-      final videoUrl = await _uploadVideo(
-        videoFile,
-        userId,
-        reelId,
-        onUploadProgress,
-      );
+      final videoUrl = videoBytes != null
+          ? await _uploadVideoBytes(
+              videoBytes,
+              videoName ?? 'reel.mp4',
+              userId,
+              reelId,
+              onUploadProgress,
+            )
+          : await _uploadVideo(
+              videoFile,
+              userId,
+              reelId,
+              onUploadProgress,
+            );
 
       // Upload thumbnail if provided, or auto-derive from Cloudinary CDN
       String? thumbnailUrl;
-      if (thumbnailFile != null) {
+      if (thumbnailBytes != null) {
+        thumbnailUrl = await _uploadThumbnailBytes(
+          thumbnailBytes,
+          userId,
+          reelId,
+        );
+      } else if (thumbnailFile != null) {
         thumbnailUrl = await _uploadThumbnail(thumbnailFile, userId, reelId);
       } else {
         thumbnailUrl = MediaStorageService.videoThumbnailUrl(videoUrl);
@@ -70,7 +96,7 @@ class ReelService {
       }
 
       // Get video duration
-      final duration = await _getVideoDuration(videoFile);
+      final duration = durationSeconds ?? await _getVideoDuration(videoFile);
 
       // Create reel in Firestore
       final reel = await _reelRepository.createReel(
@@ -92,11 +118,66 @@ class ReelService {
         location: location,
         privacySetting: privacySetting,
         coverImageUrl: coverImageUrl,
+        duetOfReelId: duetOfReelId,
+        replyToCommentId: replyToCommentId,
       );
+
+      // Link a video reply reel back to its comment (best-effort).
+      if (replyToCommentId != null) {
+        await _reelRepository.attachVideoReplyToComment(
+          replyToCommentId,
+          reel.id,
+        );
+      }
 
       return reel;
     } catch (e) {
       throw Exception('Failed to create reel: $e');
+    }
+  }
+
+  /// Web variant: uploads reel video bytes straight to Cloudinary. FFmpeg
+  /// compression has no web build, so the size cap alone guards the upload.
+  Future<String> _uploadVideoBytes(
+    Uint8List videoBytes,
+    String name,
+    String userId,
+    String reelId,
+    Function(double)? onUploadProgress,
+  ) async {
+    try {
+      final result = await _mediaStorage.uploadVideoBytes(
+        videoBytes,
+        folder: 'reels/$userId/$reelId/videos',
+        fileName: '${DateTime.now().millisecondsSinceEpoch}_$name',
+        contentType: _videoContentType(name),
+        alreadyCompressed: true,
+        maxBytes: MediaSizeLimits.reelMaxVideoBytes,
+        onProgress: onUploadProgress,
+      );
+      return result.url;
+    } catch (e) {
+      throw Exception('Failed to upload video: $e');
+    }
+  }
+
+  /// Web variant: uploads reel thumbnail bytes straight to Cloudinary.
+  Future<String> _uploadThumbnailBytes(
+    Uint8List thumbnailBytes,
+    String userId,
+    String reelId,
+  ) async {
+    try {
+      final result = await _mediaStorage.uploadImageBytes(
+        thumbnailBytes,
+        folder: 'reels/$userId/$reelId/thumbnails',
+        fileName: 'thumb_${DateTime.now().millisecondsSinceEpoch}.jpg',
+        alreadyCompressed: true,
+        maxBytes: MediaSizeLimits.postMaxImageBytes,
+      );
+      return result.url;
+    } catch (e) {
+      throw Exception('Failed to upload thumbnail: $e');
     }
   }
 
@@ -115,6 +196,7 @@ class ReelService {
         folder: 'reels/$userId/$reelId/videos',
         fileName: name,
         contentType: _videoContentType(videoFile.path),
+        maxBytes: MediaSizeLimits.reelMaxVideoBytes,
         onProgress: onUploadProgress,
       );
       return result.url;
@@ -137,6 +219,7 @@ class ReelService {
         folder: 'reels/$userId/$reelId/thumbnails',
         fileName: name,
         contentType: _imageContentType(thumbnailFile.path),
+        maxBytes: MediaSizeLimits.postMaxImageBytes,
       );
       return result.url;
     } catch (e) {
@@ -158,6 +241,7 @@ class ReelService {
         folder: 'reels/$userId/$reelId/covers',
         fileName: name,
         contentType: _imageContentType(coverImageFile.path),
+        maxBytes: MediaSizeLimits.postMaxImageBytes,
       );
       return result.url;
     } catch (e) {

@@ -6,7 +6,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:postgram/shared/models/post_model.dart';
 import 'package:postgram/shared/models/user_profile.dart';
-import 'package:postgram/features/trending/models/trending_model.dart';
 import 'package:postgram/features/voice_notes/models/voice_note_model.dart';
 
 void main() {
@@ -123,50 +122,9 @@ void main() {
     });
 
     // ==========================================================================
-    // TRENDING MODEL TESTS
-    // ==========================================================================
-
-    group('Trending Model', () {
-      test('TrendingItemModel can be created', () {
-        final item = TrendingItemModel(
-          id: 'trending_1',
-          contentType: TrendingContentType.post,
-          contentId: 'post_1',
-          title: 'Test Post',
-          score: 100,
-          rank: 1,
-          trendingAt: DateTime.now(),
-        );
-
-        expect(item.id, 'trending_1');
-        expect(item.contentType, TrendingContentType.post);
-        expect(item.title, 'Test Post');
-        expect(item.score, 100);
-      });
-
-      test('TrendingListModel copyWith works correctly', () {
-        final original = TrendingListModel(
-          id: 'list_1',
-          title: 'Test List',
-          contentType: TrendingContentType.post,
-          timeRange: TrendingTimeRange.daily,
-          updatedAt: DateTime.now(),
-        );
-
-        final modified = original.copyWith(
-          title: 'Modified List',
-          contentType: TrendingContentType.user,
-        );
-
-        expect(modified.id, original.id);
-        expect(modified.title, 'Modified List');
-        expect(modified.contentType, TrendingContentType.user);
-      });
-    });
-
-    // ==========================================================================
     // VOICE NOTE MODEL TESTS
     // ==========================================================================
+
 
     group('Voice Note Model', () {
       test('VoiceNoteModel can be created with required fields', () {
@@ -238,31 +196,9 @@ void main() {
     });
 
     // ==========================================================================
-    // ENUM TESTS
-    // ==========================================================================
-
-    group('Enum Values', () {
-      test('TrendingContentType has all expected values', () {
-        expect(TrendingContentType.values, contains(TrendingContentType.post));
-        expect(TrendingContentType.values, contains(TrendingContentType.hashtag));
-        expect(TrendingContentType.values, contains(TrendingContentType.user));
-        expect(TrendingContentType.values, contains(TrendingContentType.topic));
-        expect(TrendingContentType.values, contains(TrendingContentType.story));
-        expect(TrendingContentType.values, contains(TrendingContentType.reel));
-      });
-
-      test('TrendingTimeRange has all expected values', () {
-        expect(TrendingTimeRange.values, contains(TrendingTimeRange.hourly));
-        expect(TrendingTimeRange.values, contains(TrendingTimeRange.daily));
-        expect(TrendingTimeRange.values, contains(TrendingTimeRange.weekly));
-        expect(TrendingTimeRange.values, contains(TrendingTimeRange.monthly));
-        expect(TrendingTimeRange.values, contains(TrendingTimeRange.allTime));
-      });
-    });
-
-    // ==========================================================================
     // DATE FORMATTING TESTS
     // ==========================================================================
+
 
     group('Date Formatting', () {
       test('Date formatting for recent dates', () {

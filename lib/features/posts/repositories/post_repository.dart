@@ -208,6 +208,24 @@ class PostRepository {
     }
 
     final docRef = _posts.doc();
+    // For restricted audiences, snapshot the granted viewer ids so the
+    // audience-constrained feed/profile queries (`allowedViewerUids
+    // arrayContains viewer`) can surface the post. Close friends are read from
+    // the author's live list at publish time.
+    List<String> allowedViewerUids = const [];
+    final normalizedAudience = audience.toLowerCase();
+    if (normalizedAudience == 'close_friends' ||
+        normalizedAudience == 'closefriends') {
+      try {
+        final cfSnap = await _users
+            .doc(authorUid)
+            .collection('closeFriends')
+            .get();
+        allowedViewerUids = cfSnap.docs.map((doc) => doc.id).toList();
+      } catch (_) {
+        allowedViewerUids = const [];
+      }
+    }
     final post = PostModel(
       id: docRef.id,
       authorUid: authorUid,
@@ -222,6 +240,9 @@ class PostRepository {
       videoUrl: uploaded.videoUrl,
       pollId: pollId,
       pollQuestion: poll?.question.trim(),
+      pollEndsAt: pollId != null
+          ? DateTime.now().add(Duration(hours: poll!.durationHours))
+          : null,
       pollOptions: poll?.toPollOptions(),
       hashtags: normalizedHashtags,
       mentions: normalizedMentions,
@@ -229,6 +250,7 @@ class PostRepository {
       taggedUsernames: taggedUsernames,
       location: location,
       audience: audience,
+      allowedViewerUids: allowedViewerUids,
       originalPostId: originalPostId,
       groupId: groupId,
       scheduledFor: scheduledFor,
@@ -673,6 +695,34 @@ class PostRepository {
     return query.where('audience', isEqualTo: 'public');
   }
 
+  /// Restricted-audience posts (close friends / custom) authored by [userId]
+  /// that explicitly list [viewerUid] in their `allowedViewerUids` snapshot.
+  ///
+  /// The public profile/feed queries only carry `audience == 'public'`, so these
+  /// would otherwise be invisible to the very people they were shared with. The
+  /// caller merges these into the public grid so a close friend sees the author's
+  /// Close Friends posts (the rules now allow the list via `canViewPost`).
+  Future<List<PostModel>> getViewerAllowedPosts(
+    String userId,
+    String viewerUid, {
+    int limit = 100,
+  }) async {
+    if (userId.isEmpty || viewerUid.isEmpty) return const [];
+    try {
+      final snapshot = await _posts
+          .where('authorUid', isEqualTo: userId)
+          .where('allowedViewerUids', arrayContains: viewerUid)
+          .orderBy('createdAt', descending: true)
+          .limit(limit)
+          .get();
+      return snapshot.docs
+          .map((doc) => PostModel.fromMap(doc.data(), doc.id))
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
   /// Live posts authored by [userId].
   Stream<List<PostModel>> streamSharedPostsByUser(
     String userId, {
@@ -878,6 +928,41 @@ class PostRepository {
     await _scheduled.doc(id).update({
       'scheduledFor': scheduledFor.toUtc().toIso8601String(),
     });
+  }
+
+  /// Edits a scheduled post in place without a delete/recreate round-trip.
+  ///
+  /// Only the fields passed are changed: the caption and audience live inside
+  /// the stored `payload` map (updated via dotted field paths so the rest of the
+  /// payload — media, poll, mentions — is preserved), while the publish time
+  /// lives on the document root. Owner-guarded like the other operations.
+  Future<void> updateScheduledPost({
+    required String id,
+    required String ownerUid,
+    String? content,
+    String? audience,
+    DateTime? scheduledFor,
+  }) async {
+    if (scheduledFor != null && !scheduledFor.isAfter(DateTime.now())) {
+      throw const PostRepositoryException(
+        'Pick a time in the future to schedule a post.',
+      );
+    }
+    final snapshot = await _scheduled.doc(id).get();
+    if (!snapshot.exists) return;
+    if (snapshot.data()?['ownerUid'] != ownerUid) {
+      throw const PostRepositoryException(
+        'You can only edit your own scheduled posts.',
+      );
+    }
+    final updates = <String, Object?>{};
+    if (content != null) updates['payload.content'] = content;
+    if (audience != null) updates['payload.audience'] = audience;
+    if (scheduledFor != null) {
+      updates['scheduledFor'] = scheduledFor.toUtc().toIso8601String();
+    }
+    if (updates.isEmpty) return;
+    await _scheduled.doc(id).update(updates);
   }
 
   /// Archives or restores a scheduled post.

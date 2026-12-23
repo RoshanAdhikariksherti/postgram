@@ -8,6 +8,7 @@ import 'package:postgram/core/design_system/components/loading.dart';
 import 'package:postgram/core/effects/press_scale.dart';
 import 'package:postgram/core/motion/motion.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
+import 'package:postgram/core/analytics/event_tracker.dart';
 import 'package:postgram/core/utils/constants.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 import 'package:postgram/features/feed/models/feed_post_model.dart';
@@ -21,9 +22,11 @@ import 'package:postgram/features/feed/widgets/home_popular_accounts.dart';
 import 'package:postgram/features/feed/widgets/home_channels_section.dart';
 import 'package:postgram/features/posts/widgets/post_menu_bottom_sheet.dart';
 import 'package:postgram/features/posts/repositories/post_repository.dart';
+import 'package:postgram/features/reels/providers/reel_providers.dart';
 import 'package:postgram/shared/utils/share_utils.dart';
 import 'package:postgram/features/feed/screens/filter/models/feed_filter.dart';
 import 'package:postgram/features/feed/screens/filter/providers/feed_filter_provider.dart';
+import 'package:postgram/features/feed/screens/filter/providers/filtered_feed_provider.dart';
 import 'package:postgram/features/followers/repositories/follow_repository.dart';
 import 'package:postgram/shared/models/post_model.dart';
 
@@ -76,12 +79,13 @@ class _LatestFeedScreenState extends ConsumerState<LatestFeedScreen> {
   }
 
   void _onScroll() {
-    // Show "Showing new posts" button when user scrolls down
-    if (_scrollController.position.pixels > 100) {
-      setState(() => _showNewPostsButton = true);
-    } else {
-      setState(() => _showNewPostsButton = false);
-    }
+    // Show "Showing new posts" button when user scrolls down.
+    // Guard against redundant setState: firing it on every scroll frame
+    // rebuilds the whole screen (story rail, tabs, all post cards) and
+    // makes the feed visibly janky.
+    final shouldShow = _scrollController.position.pixels > 100;
+    if (shouldShow == _showNewPostsButton) return;
+    setState(() => _showNewPostsButton = shouldShow);
   }
 
   void _switchTab(FeedTab tab) {
@@ -95,6 +99,10 @@ class _LatestFeedScreenState extends ConsumerState<LatestFeedScreen> {
 
   void _refresh() {
     final tab = ref.read(feedTabProvider);
+    if (ref.read(feedFilterProvider).hasFilters) {
+      ref.invalidate(serverFilteredFeedProvider);
+      return;
+    }
     ref.read(latestPostsProvider.notifier).loadInitial(tab: tab);
   }
 
@@ -136,6 +144,15 @@ class _LatestFeedScreenState extends ConsumerState<LatestFeedScreen> {
   }
 
   void _openPost(FeedPost post) {
+    // Reels injected into the For You feed switch to the Reels tab in the
+    // bottom navigation and play there inside the vertical reels feed
+    // (Instagram-style), instead of pushing a separate full-screen viewer.
+    // Regular posts open the post detail.
+    if (post.isReel) {
+      ref.read(reelFocusRequestProvider.notifier).state = post.id;
+      context.go('/reels');
+      return;
+    }
     context.push(
       '/post/${Uri.encodeComponent(post.id)}',
       extra: _toSharedPost(post),
@@ -167,6 +184,19 @@ class _LatestFeedScreenState extends ConsumerState<LatestFeedScreen> {
       await ref.read(latestPostsProvider.notifier).likePost(post.id, userId);
     } catch (_) {
       if (mounted) _showFeedback('Could not update this like. Try again.');
+    }
+  }
+
+  Future<void> _toggleLove(FeedPost post) async {
+    final userId = _currentUserId;
+    if (userId == null) {
+      _showFeedback('Sign in to love posts.');
+      return;
+    }
+    try {
+      await ref.read(latestPostsProvider.notifier).lovePost(post.id, userId);
+    } catch (_) {
+      if (mounted) _showFeedback('Could not update this love. Try again.');
     }
   }
 
@@ -239,8 +269,10 @@ class _LatestFeedScreenState extends ConsumerState<LatestFeedScreen> {
   }
 
   Future<void> _sharePost(FeedPost post) async {
-    final postUrl =
-        '${AppConstants.deepLinkPrefix}/post/${Uri.encodeComponent(post.id)}';
+    final path = post.isReel
+        ? '/reels/${Uri.encodeComponent(post.id)}'
+        : '/post/${Uri.encodeComponent(post.id)}';
+    final postUrl = '${AppConstants.deepLinkPrefix}$path';
     final shareText = post.caption.trim().isEmpty
         ? 'Check out this post on Postgram:\n$postUrl'
         : '${post.caption.trim()}\n\n$postUrl';
@@ -289,6 +321,10 @@ class _LatestFeedScreenState extends ConsumerState<LatestFeedScreen> {
       onSnoozePressed: canManageAuthor ? () => _snoozeAuthor(post) : null,
       onReportPressed: () => _reportPost(post),
       onMutePressed: canManageAuthor ? () => _muteAuthor(post) : null,
+      onNotInterestedPressed: canManageAuthor
+          ? () => _notInterested(post)
+          : null,
+      onHidePressed: () => _hidePost(post),
       onDeletePressed: isOwnPost ? () => _deletePost(post) : null,
       onPinPressed: isOwnPost ? () => _togglePin(post) : null,
       onCopyLinkPressed: () => copyShareLink(context, '/post/${post.id}'),
@@ -373,6 +409,45 @@ class _LatestFeedScreenState extends ConsumerState<LatestFeedScreen> {
       _refresh();
     } catch (_) {
       if (mounted) _showFeedback('Could not mute this account.');
+    }
+  }
+
+  /// Negative-feedback signal: hides this post from the viewer's feed and
+  /// records a `not_interested` event (spec §3/§5).
+  Future<void> _notInterested(FeedPost post) async {
+    final userId = _currentUserId;
+    if (userId == null) return;
+    try {
+      await ref
+          .read(feedRepositoryProvider)
+          .markNotInterested(userId: userId, postId: post.id);
+      ref
+          .read(eventTrackerProvider)
+          .logAndFlush(FeedEventType.notInterested, post.id, 'post');
+      if (!mounted) return;
+      _showFeedback('You will see fewer posts like this.');
+      _refresh();
+    } catch (_) {
+      if (mounted) _showFeedback('Could not update your preferences.');
+    }
+  }
+
+  /// Explicitly hides a single post and records a `hide` event (spec §3).
+  Future<void> _hidePost(FeedPost post) async {
+    final userId = _currentUserId;
+    if (userId == null) return;
+    try {
+      await ref
+          .read(feedRepositoryProvider)
+          .hidePost(userId: userId, postId: post.id);
+      ref
+          .read(eventTrackerProvider)
+          .logAndFlush(FeedEventType.hide, post.id, 'post');
+      if (!mounted) return;
+      _showFeedback('Post hidden.');
+      _refresh();
+    } catch (_) {
+      if (mounted) _showFeedback('Could not hide this post.');
     }
   }
 
@@ -514,8 +589,12 @@ class _LatestFeedScreenState extends ConsumerState<LatestFeedScreen> {
     final theme = Theme.of(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final currentTab = ref.watch(feedTabProvider);
-    final postsAsync = ref.watch(latestPostsProvider);
     final filter = ref.watch(feedFilterProvider);
+    // When filters are active, drive the list from a real server-side Firestore
+    // query (whole collection) instead of only trimming the loaded window.
+    final postsAsync = filter.hasFilters
+        ? ref.watch(serverFilteredFeedProvider)
+        : ref.watch(latestPostsProvider);
     final followingUids =
         ref.watch(_followingUidsProvider).valueOrNull ?? <String>{};
     final currentUid = FirebaseAuth.instance.currentUser?.uid ?? '';
@@ -701,26 +780,45 @@ class _LatestFeedScreenState extends ConsumerState<LatestFeedScreen> {
                                     }
 
                                     final post = posts[index];
-                                    return FeedPostCard(
-                                      post: post,
-                                      onTap: () => _openPost(post),
-                                      onLike: () => _toggleLike(post),
-                                      // Double-tap only likes; it never unlikes.
-                                      onDoubleTapLike: post.isLiked
-                                          ? null
-                                          : () => _toggleLike(post),
-                                      onComment: () => _openComments(post),
-                                      onRepost: () => _toggleRepost(post),
-                                      onRepostsTap: () => context.push(
-                                        '/post/${post.id}/reposts',
+                                    final isReel = post.isReel;
+                                    return RepaintBoundary(
+                                      child: FeedPostCard(
+                                        post: post,
+                                        onTap: () => _openPost(post),
+                                        // Reel interactions (like/comment/save)
+                                        // belong to the reel viewer, so the card
+                                        // only routes taps here and keeps the
+                                        // counts read-only.
+                                        onLike: isReel ? null : () => _toggleLike(post),
+                                        onLove:
+                                            isReel ? null : () => _toggleLove(post),
+                                        // Double-tap only likes; it never unlikes.
+                                        onDoubleTapLike: isReel || post.isLiked
+                                            ? null
+                                            : () => _toggleLike(post),
+                                        onComment:
+                                            isReel ? null : () => _openComments(post),
+                                        onRepost:
+                                            isReel ? null : () => _toggleRepost(post),
+                                        onRepostsTap: isReel
+                                            ? null
+                                            : () => context.push(
+                                                  '/post/${post.id}/reposts',
+                                                ),
+                                        onShare: () => _sharePost(post),
+                                        onSave:
+                                            isReel ? null : () => _toggleSave(post),
+                                        onMorePressed: isReel
+                                            ? null
+                                            : () => _showPostMenu(post),
+                                        onUserTap: () =>
+                                            _openAuthorProfile(post),
+                                        isRecommended:
+                                            post.userId != currentUid &&
+                                            !followingUids.contains(
+                                              post.userId,
+                                            ),
                                       ),
-                                      onShare: () => _sharePost(post),
-                                      onSave: () => _toggleSave(post),
-                                      onMorePressed: () => _showPostMenu(post),
-                                      onUserTap: () => _openAuthorProfile(post),
-                                      isRecommended:
-                                          post.userId != currentUid &&
-                                          !followingUids.contains(post.userId),
                                     );
                                   }, childCount: posts.length + 1),
                                 );

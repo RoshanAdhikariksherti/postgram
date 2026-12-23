@@ -1,5 +1,9 @@
 # Postgram Project Audit: Completed vs Remaining
 
+> ⚠️ **STALE — superseded for counts.** Re-audited 2026-12-22 against the current working tree.
+> **Authoritative ground truth (2026-12-22):** 666 Dart files · **267 unique `*Screen` classes** · **297 `GoRoute`s** · 49 feature modules. See [`audit_reports/GROUND_TRUTH.md`](audit_reports/GROUND_TRUTH.md) and [`docs/DOCUMENTATION_AUDIT.md`](docs/DOCUMENTATION_AUDIT.md).
+> **Known defects in this file:** the screen counts below (206 / 166) are under-counts; lines 142–143 list `voice_notes` screens that were **deleted** from the tree; the `shop` module (7 screens) is **absent** from this inventory. The per-screen completion judgments below are pre-2026-12-22 and require revalidation against `audit_reports/`. Do not treat this file as current status.
+
 **Generated:** 2026-12-02 15:38 | **Analyzer Compile Errors:** 0 (467 lint infos/warnings only)
 **Total Screen Files Audited:** 206 | **Unique Named Screen Classes Found:** 166 / 166
 

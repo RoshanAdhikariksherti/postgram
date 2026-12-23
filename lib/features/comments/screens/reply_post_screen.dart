@@ -132,13 +132,16 @@ class _ReplyPostScreenState extends ConsumerState<ReplyPostScreen> {
                     },
                   ),
                   const SizedBox(width: 4),
-                  Text(
-                    'Postgram',
-                    style: TextStyle(
-                      color: context.palette.brand,
-                      fontSize: 22,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: -0.5,
+                  Flexible(
+                    child: Text(
+                      'Postgram',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: context.palette.brand,
+                        fontSize: 22,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: -0.5,
+                      ),
                     ),
                   ),
                   const Spacer(),

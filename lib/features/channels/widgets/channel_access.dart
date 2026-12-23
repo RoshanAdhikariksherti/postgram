@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
@@ -6,6 +8,10 @@ import 'package:postgram/features/authentication/repositories/auth_repository.da
 import 'package:postgram/features/channels/models/channel_models.dart';
 import 'package:postgram/features/channels/repositories/channel_repository.dart';
 import 'package:postgram/shared/models/channel_model.dart';
+
+/// Channel ids with an in-flight owner-member backfill (prevents the
+/// write-in-build from firing on every stream rebuild).
+final Set<String> _ownerBackfillRequested = <String>{};
 
 /// Resolved access for the signed-in user on a channel page.
 class ChannelAccess {
@@ -119,12 +125,20 @@ class ChannelPage extends ConsumerWidget {
               uid: uid,
               role: role,
             );
-            if (role == ChannelRole.owner && member == null) {
+            if (role == ChannelRole.owner &&
+                member == null &&
+                !_ownerBackfillRequested.contains(channelId)) {
               // Backfills the owner document for channels created before the
-              // members sub-collection existed.
-              repo.management.ensureOwnerMember(
-                channelId: channelId,
-                ownerUid: channel.ownerUid,
+              // members sub-collection existed. Guarded so a stream rebuild or
+              // Firestore reconnect does not fire the write repeatedly.
+              _ownerBackfillRequested.add(channelId);
+              unawaited(
+                repo.management
+                    .ensureOwnerMember(
+                      channelId: channelId,
+                      ownerUid: channel.ownerUid,
+                    )
+                    .whenComplete(() => _ownerBackfillRequested.remove(channelId)),
               );
             }
             if (minRole != null && !role.atLeast(minRole!)) {
@@ -250,70 +264,11 @@ class ChannelAvatar extends StatelessWidget {
   }
 }
 
-/// Small role badge used in member lists.
-class ChannelRoleBadge extends StatelessWidget {
-  const ChannelRoleBadge({super.key, required this.role});
-
-  final ChannelRole role;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = switch (role) {
-      ChannelRole.owner => Pk.amber,
-      ChannelRole.admin => Pk.violet,
-      ChannelRole.moderator => Pk.blue,
-      ChannelRole.member => paletteMuted(context),
-    };
-    return StatusPill(label: role.label, color: color);
-  }
-}
-
-Color paletteMuted(BuildContext context) => Palette.of(context).textMuted;
-
+/// Initials fallback for [ChannelAvatar].
 String initialsOf(String name) {
   final parts = name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty);
   if (parts.isEmpty) return '?';
   if (parts.length == 1) return parts.first.characters.first.toUpperCase();
   return (parts.first.characters.first + parts.last.characters.first)
       .toUpperCase();
-}
-
-String formatCompact(int value) {
-  if (value >= 1000000000) return '${(value / 1000000000).toStringAsFixed(1)}B';
-  if (value >= 1000000) return '${(value / 1000000).toStringAsFixed(1)}M';
-  if (value >= 1000) return '${(value / 1000).toStringAsFixed(1)}K';
-  return '$value';
-}
-
-String timeAgo(DateTime? value) {
-  if (value == null) return 'just now';
-  final diff = DateTime.now().difference(value);
-  if (diff.inMinutes < 1) return 'just now';
-  if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
-  if (diff.inHours < 24) return '${diff.inHours}h ago';
-  if (diff.inDays < 7) return '${diff.inDays}d ago';
-  if (diff.inDays < 30) return '${(diff.inDays / 7).floor()}w ago';
-  if (diff.inDays < 365) return '${(diff.inDays / 30).floor()}mo ago';
-  return '${(diff.inDays / 365).floor()}y ago';
-}
-
-String formatDay(DateTime value) {
-  const months = [
-    'Jan',
-    'Feb',
-    'Mar',
-    'Apr',
-    'May',
-    'Jun',
-    'Jul',
-    'Aug',
-    'Sep',
-    'Oct',
-    'Nov',
-    'Dec',
-  ];
-  final hour = value.hour % 12 == 0 ? 12 : value.hour % 12;
-  final ampm = value.hour < 12 ? 'AM' : 'PM';
-  final minute = value.minute.toString().padLeft(2, '0');
-  return '${months[value.month - 1]} ${value.day}, $hour:$minute $ampm';
 }

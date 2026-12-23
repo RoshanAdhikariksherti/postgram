@@ -91,33 +91,6 @@ class ChannelMember {
 
   bool get isMuted => mutedUntil != null && mutedUntil!.isAfter(DateTime.now());
 
-  ChannelMember copyWith({
-    String? displayName,
-    String? username,
-    String? photoUrl,
-    ChannelRole? role,
-    DateTime? joinedAt,
-    String? invitedBy,
-    ChannelNotificationLevel? notifications,
-    DateTime? mutedUntil,
-    String? mutedReason,
-    String? moderatorNote,
-  }) {
-    return ChannelMember(
-      uid: uid,
-      displayName: displayName ?? this.displayName,
-      username: username ?? this.username,
-      photoUrl: photoUrl ?? this.photoUrl,
-      role: role ?? this.role,
-      joinedAt: joinedAt ?? this.joinedAt,
-      invitedBy: invitedBy ?? this.invitedBy,
-      notifications: notifications ?? this.notifications,
-      mutedUntil: mutedUntil ?? this.mutedUntil,
-      mutedReason: mutedReason ?? this.mutedReason,
-      moderatorNote: moderatorNote ?? this.moderatorNote,
-    );
-  }
-
   /// Firestore document body, ready for writes.
   Map<String, dynamic> toMap() => {
     'uid': uid,
@@ -245,8 +218,6 @@ class ChannelReport {
   final DateTime? createdAt;
   final String? reviewedBy;
   final DateTime? reviewedAt;
-
-  bool get isPending => status == 'pending';
 
   Map<String, dynamic> toMap() => {
     'targetId': targetId,

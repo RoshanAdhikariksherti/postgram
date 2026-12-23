@@ -428,6 +428,15 @@ class NotificationService {
 
     final type = _dataString(data, 'type');
     final targetId = _pathSegment(_dataString(data, 'targetId'));
+
+    // Notifications written with an explicit client route (new post/reel,
+    // shop/market events, missed calls) open that route directly.
+    final targetPath = _dataString(data, 'targetPath');
+    if (targetPath.startsWith('/') && !targetPath.contains('\\')) {
+      router.go(targetPath);
+      return;
+    }
+
     if (type.isEmpty || targetId == null) {
       router.go('/notifications');
       return;
@@ -472,6 +481,7 @@ class NotificationService {
       case 'mention':
         router.go('/post/$targetId');
       case 'liveInvite':
+      case 'live':
         router.go('/live/$targetId');
       default:
         router.go('/notifications');

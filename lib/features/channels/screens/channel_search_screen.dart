@@ -21,7 +21,7 @@ class _ChannelSearchScreenState extends ConsumerState<ChannelSearchScreen> {
   final TextEditingController _query = TextEditingController();
   String _filter = 'All';
   String _sort = 'Most Relevant';
-  final Set<String> _following = {};
+  final Map<String, bool> _followOverrides = {};
   final Set<String> _pending = {};
 
   @override
@@ -36,21 +36,16 @@ class _ChannelSearchScreenState extends ConsumerState<ChannelSearchScreen> {
     super.dispose();
   }
 
-  Future<void> _toggleSubscribe(ChannelModel channel) async {
+  Future<void> _toggleSubscribe(ChannelModel channel, bool wasFollowing) async {
     final uid = ref.read(authRepositoryProvider).currentUser?.uid;
     if (uid == null || uid.isEmpty) {
       context.go('/login');
       return;
     }
     if (_pending.contains(channel.id)) return;
-    final wasFollowing = _following.contains(channel.id);
     setState(() {
       _pending.add(channel.id);
-      if (wasFollowing) {
-        _following.remove(channel.id);
-      } else {
-        _following.add(channel.id);
-      }
+      _followOverrides[channel.id] = !wasFollowing;
     });
     try {
       final repo = ref.read(channelRepositoryProvider);
@@ -61,13 +56,7 @@ class _ChannelSearchScreenState extends ConsumerState<ChannelSearchScreen> {
       }
     } catch (e) {
       if (!mounted) return;
-      setState(() {
-        if (wasFollowing) {
-          _following.add(channel.id);
-        } else {
-          _following.remove(channel.id);
-        }
-      });
+      setState(() => _followOverrides[channel.id] = wasFollowing);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Could not update subscription: $e')),
       );
@@ -99,7 +88,10 @@ class _ChannelSearchScreenState extends ConsumerState<ChannelSearchScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final channelsStream = ref.watch(channelRepositoryProvider).streamChannels();
+    final repo = ref.watch(channelRepositoryProvider);
+    final channelsStream = repo.streamChannels();
+    final uid = ref.watch(authRepositoryProvider).currentUser?.uid ?? '';
+    final subscribedStream = repo.streamSubscribedChannelIds(uid);
 
     return Pk.page(
       context: context,
@@ -237,10 +229,24 @@ class _ChannelSearchScreenState extends ConsumerState<ChannelSearchScreen> {
                     ),
                   )
                 else
-                  for (final channel in results) ...[
-                    _channelCard(channel),
-                    const SizedBox(height: 8),
-                  ],
+                  StreamBuilder<Set<String>>(
+                    stream: subscribedStream,
+                    builder: (context, subSnap) {
+                      final subscribedIds = subSnap.data ?? const <String>{};
+                      return Column(
+                        children: [
+                          for (final channel in results) ...[
+                            _channelCard(
+                              channel,
+                              isFollowing: _followOverrides[channel.id] ??
+                                  subscribedIds.contains(channel.id),
+                            ),
+                            const SizedBox(height: 8),
+                          ],
+                        ],
+                      );
+                    },
+                  ),
               ],
             );
           },
@@ -249,8 +255,7 @@ class _ChannelSearchScreenState extends ConsumerState<ChannelSearchScreen> {
     );
   }
 
-  Widget _channelCard(ChannelModel channel) {
-    final isFollowing = _following.contains(channel.id);
+  Widget _channelCard(ChannelModel channel, {required bool isFollowing}) {
     final isPending = _pending.contains(channel.id);
     final meta = [
       '${channel.subscribersCount} subscribers',
@@ -258,7 +263,7 @@ class _ChannelSearchScreenState extends ConsumerState<ChannelSearchScreen> {
     ].join(' • ');
 
     return InkWell(
-      onTap: () => context.push('/channels/${Uri.encodeComponent(channel.id)}'),
+      onTap: () => context.push('/channel/${Uri.encodeComponent(channel.id)}'),
       borderRadius: BorderRadius.circular(16),
       child: PkCard(
         child: Column(
@@ -303,7 +308,7 @@ class _ChannelSearchScreenState extends ConsumerState<ChannelSearchScreen> {
                 ),
                 const SizedBox(width: 8),
                 ElevatedButton(
-                  onPressed: isPending ? null : () => _toggleSubscribe(channel),
+                  onPressed: isPending ? null : () => _toggleSubscribe(channel, isFollowing),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: isFollowing
                         ? context.palette.surface

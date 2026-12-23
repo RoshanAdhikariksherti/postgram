@@ -23,11 +23,15 @@ Future<void> main() async {
     } catch (_) {}
     try {
       // Wait for IndexedDB session restoration before GoRouter evaluates
-      // FirebaseAuth.instance.currentUser in its initial redirect.
+      // FirebaseAuth.instance.currentUser in its initial redirect. onAuth-
+      // StateChanged's first emission is the settled restored state, so this
+      // returns quickly when signed out and only blocks up to the ceiling on a
+      // slow/hung restore. A too-short ceiling lets a deep-link refresh bounce
+      // a signed-in user to /login.
       await FirebaseAuth.instance
           .authStateChanges()
           .first
-          .timeout(const Duration(seconds: 3));
+          .timeout(const Duration(seconds: 8));
     } catch (_) {}
   }
   runApp(const ProviderScope(child: PostgramApp()));

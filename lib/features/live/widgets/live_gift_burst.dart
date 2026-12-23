@@ -33,7 +33,7 @@ class _LiveGiftBurstState extends State<LiveGiftBurst> {
     _hideTimer?.cancel();
     final gift = widget.gift;
     if (gift == null ||
-        DateTime.now().difference(gift.sentAt) > const Duration(seconds: 4)) {
+        DateTime.now().difference(gift.sentAt) > const Duration(seconds: 8)) {
       _visible = false;
       return;
     }
@@ -69,47 +69,60 @@ class _LiveGiftBurstState extends State<LiveGiftBurst> {
           ),
           child: !_visible || gift == null
               ? const SizedBox.shrink(key: ValueKey('hidden'))
-              : Container(
-                  key: ValueKey(gift.id),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 10,
+              : ConstrainedBox(
+                  // Cap the width so a long username can never stretch the
+                  // banner across the whole screen.
+                  constraints: BoxConstraints(
+                    maxWidth: MediaQuery.sizeOf(context).width * 0.6,
                   ),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.68),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: Colors.white24),
-                    boxShadow: const [
-                      BoxShadow(color: Color(0x669B6DFF), blurRadius: 18),
-                    ],
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(gift.emoji, style: const TextStyle(fontSize: 30)),
-                      const SizedBox(width: 9),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            gift.username,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w800,
-                            ),
+                  child: Container(
+                    key: ValueKey(gift.id),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.68),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: Colors.white24),
+                      boxShadow: const [
+                        BoxShadow(color: Color(0x669B6DFF), blurRadius: 18),
+                      ],
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(gift.emoji, style: const TextStyle(fontSize: 28)),
+                        const SizedBox(width: 9),
+                        Flexible(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                gift.username,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              Text(
+                                'sent ${gift.name}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ],
                           ),
-                          Text(
-                            'sent ${gift.name}',
-                            style: const TextStyle(
-                              color: Colors.white70,
-                              fontSize: 11,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
+                        ),
+                      ],
+                    ),
                   ),
                 ),
         ),

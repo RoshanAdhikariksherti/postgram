@@ -1,0 +1,29 @@
+# audit_search.md — Search module (READ-ONLY)
+
+Firestore-only search (no Algolia/Typesense/Meilisearch/Elasticsearch in `pubspec.yaml`/`lib`, verified). `ChannelSearchScreen` is a different module — out of scope.
+
+## Status table
+| Screen | Route | Reachable | Status |
+|---|---|---|---|
+| SearchScreen | /search (`app_router:1084`) | Y (responsive_shell:168,938,1064; feed_header:59; + many) | **PARTIAL** (core real; posts/media/communities client-side; discovery fetched-but-unrendered) |
+| RecentSearchesScreen | /recent-searches (`:1840`) | N (showcase only) | **ORPHAN** (real local data) |
+| SearchResultsMediaScreen | /search-media (`:1844`) | N (showcase only) | **ORPHAN + BROKEN NAV** |
+| SearchResultsPostsScreen | /search-posts (`:1851`) | N (showcase only) | **ORPHAN + INCOMPLETE** |
+| SearchHashtagsDarkScreen | /search-hashtags (`:1858`) | N (showcase only) | **ORPHAN + INCOMPLETE** |
+
+## Key verified findings (file:line)
+- **VERIFIED BROKEN NAV.** `search_results_media_screen.dart:150` pushes `/search-results-posts` and `:152` pushes `/search-hashtags-dark` — neither is a registered route (registered are `/search-posts` `:1851`, `/search-hashtags` `:1858`) → go_router error page. Showcase also lists unregistered `/search-results-media`/`/search-results-posts`.
+- **Real server queries:** users prefix search `where('username',>=query).where('username',<=searchPrefixEnd)` with `\uf8ff` upper bound (`search_repository.dart:217-222,20-21`); popular hashtags `orderBy('postCount',desc)` `:240-243`; hashtag prefix via documentId range `:267-272`.
+- **NOT a real backend search for posts/media/communities:** `_recentPosts()` fetches `orderBy createdAt desc limit _postLimit*2` then filters in Dart (`search_repository.dart:308-315,326-347`) — explicit comment "Firestore has no native case-insensitive substring search… filter locally" `:309-310`. Communities/groups/channels same pattern `:465-490,547-559`. Results capped to recent content.
+- **Fetched-but-NEVER-rendered discovery payload:** `loadDiscovery()` populates `trendingSearches`/`popularHashtags`/`recommendedAccounts`/`recommendedCommunities` (`search_provider.dart:87-101`) but `SearchScreen._buildDiscovery` renders ONLY recent searches (`search_screen.dart:336-373`); the derived providers (`:358-381`) are never watched → wasted Firestore reads on init (NEEDS-RUNTIME-TEST cost).
+- **Dead code:** `loadSuggestedQueries()` (`search_provider.dart:111-118`) + `getSuggestedQueries()` (`search_repository.dart:280-306`) never called; `suggestedQueriesProvider` (`:363`) never watched. Dead widgets `TrendingSearchItem`/`SuggestedQueryItem`/`SearchFilterChip` exported but unused (SearchScreen uses private `_FilterTile` `search_screen.dart:569-631`).
+- **Recent-search persistence = LOCAL only:** `shared_preferences` key `postgram_recent_searches_v1` (`recent_search_store.dart:3,9,44`), comment "Firestore is not used for this data" `:7`, cap 10, serialized write queue `:39-48`. No Firestore writes → no rule exposure.
+- **Rules OK (reads need auth, writes covered):** users `:536`, posts `:976` (canViewPost), hashtags `:2664`, groups/channels/communities `:1440,1657,1951` — all require authentication → anonymous search throws into `searchError` (`search_provider.dart:156-162`). Hashtag-follow write `users/{uid}/followedHashtags/{id}` owner-only covered `:932-936`; follow toggle `:584-592`/`:554-580`; membership self-change `:1444-1460,1959-1990`; channel toggle intentionally blocked client-side (`search_repository.dart:669-671`). No unprotected client write.
+- **States:** SearchScreen full (loading `:208-212`, error+retry `:213-220`, no-results `:221-226`, discovery error banner `:169-175`). RecentSearchesScreen empty-only (`:149-164`). SearchResultsMediaScreen loading+empty, **no error** (`:192-211`). **SearchResultsPostsScreen has NO loading/empty/error** (`:194-396`) → cold deep-link blank. SearchHashtagsDarkScreen empty-only (`:216-233`).
+- **Data-source inconsistency:** MediaScreen self-triggers search in `initState` (`:36-41`); Posts/Hashtags screens read shared global `searchResultsProvider` (`search_results_posts_screen.dart:29`; `search_hashtags_dark_screen.dart:46`) → stale/empty on cold deep-link. Posts tabs (Top/Latest/People/Posts) only re-sort the same list (`:31-36,160`); 'People' tab cosmetic.
+- **Theme:** `SearchHashtagsDarkScreen` name is MISLEADING — it is correctly `context.palette`-driven (`:113-117`), only stray `0xFFC4B5FD` `:333,340`. Real hex offenders: SearchScreen `_FilterTile` `0xFF6425ED/0xFFF1ECFC/0xFF4B3B7A/0xFF5B5573` (`:603,610,622,623`), RecentSearchesScreen `:59,215,272,277,283,293`, MediaScreen `:72,98,134,177,238,345`, PostsScreen `:96,115,146,179,221,363`.
+- **Quality:** SearchScreen `TextEditingController`+`FocusNode`+debounce `Timer` created+disposed (`:22-24,38-43`), 350ms debounce `:50`, mounted guards `:30,51`, generation counter prevents stale results (`search_provider.dart:142,150,157`). PostsScreen optimistic-like with rollback `:66-85`. Solid.
+- **Indexes:** all search queries single-field → no composite index required/missing.
+
+## Verdict
+Partially wired, only partly live. **SearchScreen (`/search`) is the sole production-reachable surface** and is well-engineered (real users/hashtags prefix queries, robust states, debounce+dispose+race guard, local-only recents). Caveats: posts/media/communities are client-side substring filters of a recent page (not backend search); discovery payload fetched but never rendered; several dead widgets/methods. The four secondary screens (`/search-media`, `/search-posts`, `/search-hashtags`, `/recent-searches`) are **orphan mockup routes** — not pushed anywhere, MediaScreen pushes **non-existent paths** (verified broken nav), Posts/Hashtags lack loading/error and depend on leftover global state. Rules: all reads need auth, all writes covered, no unprotected client write.

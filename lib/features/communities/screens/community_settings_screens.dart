@@ -74,7 +74,8 @@ class _CommunitySettingsScreenState
         _allowLinks = settings['allowLinks'] as bool? ?? true;
         _loading = false;
       });
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[Communities] settings operation failed: $e');
       if (mounted) {
         setState(() => _loading = false);
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -116,7 +117,8 @@ class _CommunitySettingsScreenState
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Community settings saved.')),
       );
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[Communities] settings operation failed: $e');
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
         content: Text('Could not save community settings. Check admin access.'),
@@ -176,7 +178,8 @@ class _CommunitySettingsScreenState
           .read(communityRepositoryProvider)
           .getCommunity(_communityId);
       if (mounted) setState(() => _community = latest);
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[Communities] settings operation failed: $e');
       if (mounted) _showMessage('Could not update community information.');
     }
   }
@@ -233,7 +236,8 @@ class _CommunitySettingsScreenState
           .read(communityRepositoryProvider)
           .getCommunity(_communityId);
       if (mounted) setState(() => _community = latest);
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[Communities] settings operation failed: $e');
       if (mounted) _showMessage('Could not update community privacy.');
     }
   }
@@ -270,7 +274,8 @@ class _CommunitySettingsScreenState
             userUid: userUid,
           );
       if (mounted) context.go('/communities');
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[Communities] settings operation failed: $e');
       if (mounted) _showMessage('Could not leave this community.');
     }
   }
@@ -845,7 +850,8 @@ class _CommunityMembersScreenState
                                         context.push(
                                             '/profile/${Uri.encodeComponent(uid)}');
                                       }
-                                    } catch (_) {
+                                    } catch (e) {
+      debugPrint('[Communities] settings operation failed: $e');
                                       if (context.mounted) {
                                         ScaffoldMessenger.of(context)
                                             .showSnackBar(const SnackBar(
@@ -903,7 +909,8 @@ class _CommunityMembersScreenState
                                 _selected.clear();
                                 _selectMode = false;
                               });
-                            } catch (_) {
+                            } catch (e) {
+      debugPrint('[Communities] settings operation failed: $e');
                               if (context.mounted) {
                                 ScaffoldMessenger.of(context).showSnackBar(
                                     const SnackBar(

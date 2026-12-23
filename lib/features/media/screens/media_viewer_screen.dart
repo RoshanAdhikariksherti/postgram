@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
@@ -7,6 +8,8 @@ import 'package:postgram/core/design_system/spacing.dart';
 import '../models/media_item_model.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 import 'package:postgram/core/design_system/postgram_spacing.dart';
+import 'package:postgram/features/authentication/repositories/auth_repository.dart';
+import 'package:postgram/features/bookmarks/repositories/bookmark_repository.dart';
 
 
 /// ============================================================================
@@ -18,7 +21,7 @@ import 'package:postgram/core/design_system/postgram_spacing.dart';
 ///
 /// ============================================================================
 
-class MediaViewerScreen extends StatefulWidget {
+class MediaViewerScreen extends ConsumerStatefulWidget {
   final MediaItem mediaItem;
   final int? initialIndex;
   final List<MediaItem>? mediaItems;
@@ -39,10 +42,10 @@ class MediaViewerScreen extends StatefulWidget {
   });
 
   @override
-  State<MediaViewerScreen> createState() => _MediaViewerScreenState();
+  ConsumerState<MediaViewerScreen> createState() => _MediaViewerScreenState();
 }
 
-class _MediaViewerScreenState extends State<MediaViewerScreen> {
+class _MediaViewerScreenState extends ConsumerState<MediaViewerScreen> {
   late PageController _pageController;
   int _currentIndex = 0;
   late MediaItem _currentMedia;
@@ -122,40 +125,37 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: _buildAppBar(),
-      body: GestureDetector(
-        onTap: () => Navigator.of(context).pop(),
-        child: Stack(
-          children: [
-            // Media content
-            Positioned.fill(
-              child: _buildMediaContent(),
-            ),
+      body: Stack(
+        children: [
+          // Media content
+          Positioned.fill(
+            child: _buildMediaContent(),
+          ),
 
-            // User info and caption overlay
-            Positioned(
-              bottom: 120,
-              left: 0,
-              right: 0,
-              child: _buildInfoOverlay(),
-            ),
+          // User info and caption overlay
+          Positioned(
+            bottom: 150,
+            left: 0,
+            right: 0,
+            child: _buildInfoOverlay(),
+          ),
 
-            // Action buttons
-            Positioned(
-              bottom: 60,
-              left: 0,
-              right: 0,
-              child: _buildActionButtons(),
-            ),
+          // Action buttons + thumbnail strip
+          Positioned(
+            bottom: 36,
+            left: 0,
+            right: 0,
+            child: _buildActionButtons(),
+          ),
 
-            // Bottom indicator
-            Positioned(
-              bottom: 20,
-              left: 0,
-              right: 0,
-              child: _buildBottomIndicator(),
-            ),
-          ],
-        ),
+          // Bottom indicator
+          Positioned(
+            bottom: 14,
+            left: 0,
+            right: 0,
+            child: Center(child: _buildBottomIndicator()),
+          ),
+        ],
       ),
     );
   }
@@ -410,68 +410,68 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   }
 
   Widget _buildActionButtons() {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+    return Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
-        // Thumbnail strip
-        SizedBox(
-          height: 50,
-          child: widget.mediaItems == null || widget.mediaItems!.length < 2
-              ? const SizedBox.shrink()
-              : ListView.builder(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  itemCount: widget.mediaItems!.length,
-                  itemBuilder: (context, index) {
-                    final media = widget.mediaItems![index];
-                    final isSelected = index == _currentIndex;
-                    return Container(
-                      width: 44,
-                      height: 44,
-                      margin: const EdgeInsets.only(right: 8),
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: isSelected
-                              ? const Color(0xFF8B5CF6)
-                              : Colors.white24,
-                          width: isSelected ? 2.5 : 1.5,
-                        ),
-                        gradient: const LinearGradient(
-                          colors: [
-                            Color(0xFF6366F1),
-                            Color(0xFF8B5CF6),
-                          ],
-                        ),
-                      ),
-                      child: ClipOval(
-                        child: InkWell(
-                          onTap: () => _pageController.animateToPage(index,
-                              duration: const Duration(milliseconds: 220),
-                              curve: Curves.easeOut),
-                          child: media.isVideo
-                              ? const ColoredBox(
-                                  color: Color(0xFF26233D),
-                                  child: Icon(Icons.play_arrow_rounded,
-                                      size: 18, color: Colors.white70))
-                              : Image.network(
-                                  media.thumbnailUrl ?? media.mediaUrl,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, __, ___) => const Icon(
-                                      Icons.image_not_supported_outlined,
-                                      size: 18,
-                                      color: Colors.white54),
-                                ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-        ),
-
-        const SizedBox(height: 16),
-
-        if (widget.onLike != null)
+        if (widget.mediaItems != null && widget.mediaItems!.length >= 2) ...[
+          SizedBox(
+            height: 50,
+            child: ListView.builder(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              itemCount: widget.mediaItems!.length,
+              itemBuilder: (context, index) {
+                final media = widget.mediaItems![index];
+                final isSelected = index == _currentIndex;
+                return Container(
+                  width: 44,
+                  height: 44,
+                  margin: const EdgeInsets.only(right: 8),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: isSelected
+                          ? const Color(0xFF8B5CF6)
+                          : Colors.white24,
+                      width: isSelected ? 2.5 : 1.5,
+                    ),
+                    gradient: const LinearGradient(
+                      colors: [
+                        Color(0xFF6366F1),
+                        Color(0xFF8B5CF6),
+                      ],
+                    ),
+                  ),
+                  child: ClipOval(
+                    child: InkWell(
+                      onTap: () => _pageController.animateToPage(index,
+                          duration: const Duration(milliseconds: 220),
+                          curve: Curves.easeOut),
+                      child: media.isVideo
+                          ? const ColoredBox(
+                              color: Color(0xFF26233D),
+                              child: Icon(Icons.play_arrow_rounded,
+                                  size: 18, color: Colors.white70))
+                          : Image.network(
+                              media.thumbnailUrl ?? media.mediaUrl,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) => const Icon(
+                                  Icons.image_not_supported_outlined,
+                                  size: 18,
+                                  color: Colors.white54),
+                            ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+          children: [
+            if (widget.onLike != null)
           _buildActionButton(
             icon: _isLiked
                 ? Icons.favorite_rounded
@@ -508,22 +508,49 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
         ),
 
         // Save
-        if (widget.onSave != null)
-          _buildActionButton(
-            icon: _isSaved
-                ? Icons.bookmark_rounded
-                : Icons.bookmark_outline_rounded,
-            label: 'Save',
-            isActive: _isSaved,
-            onTap: () {
-              setState(() => _isSaved = !_isSaved);
-              if (widget.onSave != null) {
-                widget.onSave!(_isSaved);
-              }
-            },
-          ),
+        _buildActionButton(
+          icon: _isSaved
+              ? Icons.bookmark_rounded
+              : Icons.bookmark_outline_rounded,
+          label: 'Save',
+          isActive: _isSaved,
+          onTap: () => _toggleSave(),
+        ),
+          ],
+        ),
       ],
     );
+  }
+
+  /// Toggles the saved state of the current media's post.
+  ///
+  /// When the caller supplied [MediaViewerScreen.onSave] it stays in charge
+  /// (e.g. showcase flows); otherwise the post is (un)bookmarked directly in
+  /// the user's private bookmarks collection.
+  Future<void> _toggleSave() async {
+    final wasSaved = _isSaved;
+    setState(() => _isSaved = !wasSaved);
+    widget.onSave?.call(_isSaved);
+
+    if (widget.onSave != null) return;
+
+    final uid = ref.read(authRepositoryProvider).currentUser?.uid;
+    final postId = _currentMedia.id;
+    if (uid == null || postId.isEmpty) return;
+    try {
+      final repository = ref.read(bookmarkRepositoryProvider);
+      if (wasSaved) {
+        await repository.unsavePost(uid, postId);
+      } else {
+        await repository.savePost(uid, postId);
+      }
+    } catch (_) {
+      if (mounted) setState(() => _isSaved = wasSaved);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Could not update your saved posts.')));
+      }
+    }
   }
 
   Widget _buildActionButton({

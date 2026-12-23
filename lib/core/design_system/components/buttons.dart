@@ -119,9 +119,16 @@ class PostgramButton extends StatelessWidget {
             disabledBackgroundColor: effectiveBackground.withValues(alpha: 0.5),
             disabledForegroundColor: effectiveForeground.withValues(alpha: 0.5),
           ),
+          // The button typography styles default to white (dark-first). The
+          // Text widget's own style wins over the button's foregroundColor,
+          // so pin the resolved foreground here — otherwise outlined buttons
+          // on light cards render white-on-white (e.g. "Following").
           child: isLoading
-              ? _buildLoadingIndicator(context)
-              : _buildContent(context, effectiveTextStyle),
+              ? _buildLoadingIndicator(context, effectiveForeground)
+              : _buildContent(
+                  context,
+                  effectiveTextStyle.copyWith(color: effectiveForeground),
+                ),
         ),
       ),
     );
@@ -210,14 +217,13 @@ class PostgramButton extends StatelessWidget {
     }
   }
 
-  Widget _buildLoadingIndicator(BuildContext context) {
-    final palette = context.palette;
+  Widget _buildLoadingIndicator(BuildContext context, Color color) {
     return SizedBox(
       width: PostgramSpacing.space5,
       height: PostgramSpacing.space5,
       child: CircularProgressIndicator(
         strokeWidth: 2,
-        valueColor: AlwaysStoppedAnimation<Color>(palette.onBrand),
+        valueColor: AlwaysStoppedAnimation<Color>(color),
       ),
     );
   }

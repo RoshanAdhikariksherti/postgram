@@ -58,8 +58,11 @@ class AudioTrackModel {
       isLiked: data['isLiked'] ?? false,
       likesCount: data['likesCount'] ?? 0,
       usesCount: data['usesCount'] ?? 0,
-      createdAt:
-          data['createdAt'] != null ? DateTime.parse(data['createdAt']) : null,
+      createdAt: switch (data['createdAt']) {
+        Timestamp t => t.toDate(),
+        String s => DateTime.tryParse(s),
+        _ => null,
+      },
       category: data['category'] ?? 'trending',
       ownerUid: data['ownerUid'] ?? '',
       likedByUids: List<String>.from(data['likedByUids'] ?? []),

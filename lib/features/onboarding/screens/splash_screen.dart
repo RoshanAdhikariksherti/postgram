@@ -1,3 +1,5 @@
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -122,16 +124,48 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
       await ref.read(authRepositoryProvider).completeWebRedirectSignIn();
     } catch (_) {}
 
-    await Future<void>.delayed(AppConstants.splashDuration);
-    if (!mounted) return;
-
     try {
-      final user = ref.read(authRepositoryProvider).currentUser;
+      // On web Firebase restores the persisted session from IndexedDB
+      // asynchronously. A single synchronous currentUser read can race ahead
+      // of that restore and wrongly bounce a signed-in user to /login on every
+      // browser run. Wait (bounded) for the first settled auth event before
+      // deciding — onAuthStateChanged fires once with the definitive restored
+      // state, so this returns fast when signed out and returns the user when
+      // a session was persisted.
+      User? user = ref.read(authRepositoryProvider).currentUser;
+      if (kIsWeb && user == null) {
+        user = await ref
+            .read(authRepositoryProvider)
+            .authStateChanges
+            .first
+            .timeout(const Duration(seconds: 5), onTimeout: () => null);
+        user ??= ref.read(authRepositoryProvider).currentUser;
+      }
       if (user != null) {
+        // Warm restore: the OS killed the app while it was in use. Skip the
+        // splash wait and reopen the exact screen the user was on.
+        String? lastRoute;
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          lastRoute = prefs.getString('postgram_last_route');
+        } catch (_) {}
+        final restorable = lastRoute != null &&
+            lastRoute.isNotEmpty &&
+            lastRoute != '/' &&
+            !lastRoute.startsWith('/login') &&
+            !lastRoute.startsWith('/welcome');
+        if (!mounted) return;
+        if (restorable) {
+          context.go(lastRoute);
+          return;
+        }
         context.go('/home');
         return;
       }
     } catch (_) {}
+
+    await Future<void>.delayed(AppConstants.splashDuration);
+    if (!mounted) return;
 
     try {
       final prefs = await SharedPreferences.getInstance();

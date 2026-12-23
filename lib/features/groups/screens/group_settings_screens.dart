@@ -1,4 +1,8 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
+import 'package:postgram/core/widgets/media_size_guard.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -23,6 +27,7 @@ class _GroupSettingsScreenState extends ConsumerState<GroupSettingsScreen> {
   Widget build(BuildContext context) {
     const purplePrimary = Color(0xFF6D28D9);
     final groupAsync = ref.watch(_groupStreamProvider(widget.groupId));
+    final pinnedCount = ref.watch(_pinnedCountProvider(widget.groupId)).valueOrNull;
 
     return Scaffold(
       backgroundColor: context.palette.background,
@@ -153,20 +158,24 @@ class _GroupSettingsScreenState extends ConsumerState<GroupSettingsScreen> {
               _SettingsTile(
                 icon: Icons.category_outlined,
                 title: 'Group Category',
-                subtitle: 'Choose what your group is about',
-                onTap: () => _pickCategory(),
+                subtitle: group.category,
+                onTap: () => _pickCategory(group.category),
               ),
               _SettingsTile(
                 icon: Icons.lock_outline,
                 title: 'Group Privacy',
-                subtitle: 'Who can see group posts',
-                onTap: () => _pickPrivacy(),
+                subtitle: group.privacy == 'Private'
+                    ? 'Private · Only members can see group posts'
+                    : 'Public · Anyone can see group posts',
+                onTap: () => _pickPrivacy(group.privacy),
               ),
               _SettingsTile(
                 icon: Icons.visibility_outlined,
                 title: 'Group Visibility',
-                subtitle: 'Visible · Appears in search and recommendations',
-                onTap: () => _pickVisibility(),
+                subtitle: group.visibility == 'Hidden'
+                    ? 'Hidden · Only accessible via invite link'
+                    : 'Visible · Appears in search and recommendations',
+                onTap: () => _pickVisibility(group.visibility),
               ),
               const SizedBox(height: 16),
 
@@ -175,8 +184,11 @@ class _GroupSettingsScreenState extends ConsumerState<GroupSettingsScreen> {
               _SettingsTile(
                 icon: Icons.person_add_alt,
                 title: 'Invite Permissions',
-                subtitle: 'Accept invites for new members',
-                onTap: () {},
+                subtitle: (group.permissions['inviteNewMembers'] as bool?) ?? true
+                    ? 'Members can invite new people'
+                    : 'Only admins can invite',
+                onTap: () => context
+                    .push('/groups/${widget.groupId}/permissions'),
               ),
               _SettingsTile(
                 icon: Icons.admin_panel_settings_outlined,
@@ -186,16 +198,35 @@ class _GroupSettingsScreenState extends ConsumerState<GroupSettingsScreen> {
                     .push('/groups/${widget.groupId}/permissions'),
               ),
               _SettingsTile(
+                icon: Icons.person_add_alt_1,
+                title: 'Invite Members',
+                subtitle: 'Send join invitations to your friends',
+                onTap: () => context
+                    .push('/groups/${widget.groupId}/invite-members'),
+              ),
+              _SettingsTile(
                 icon: Icons.how_to_reg_outlined,
                 title: 'Join Requests',
-                subtitle: 'No pending requests',
-                onTap: () {},
+                subtitle: 'Approve or reject requests to join',
+                onTap: () => context
+                    .push('/groups/${widget.groupId}/join-requests'),
+              ),
+              _SettingsTile(
+                icon: Icons.link,
+                title: 'Invite Link',
+                subtitle: (group.inviteLink ?? '').isNotEmpty
+                    ? 'Active invite link'
+                    : 'Invite link disabled',
+                onTap: () => context
+                    .push('/groups/${widget.groupId}/invite'),
               ),
               _SettingsTile(
                 icon: Icons.notifications_none,
                 title: 'New Member Notifications',
-                subtitle: 'Notify members when someone joins',
-                onTap: () {},
+                subtitle: group.notifyNewMembers
+                    ? 'On · Notify members when someone joins'
+                    : 'Off · Silent joins',
+                onTap: () => _toggleNotifyNewMembers(!group.notifyNewMembers),
               ),
               const SizedBox(height: 16),
 
@@ -204,20 +235,27 @@ class _GroupSettingsScreenState extends ConsumerState<GroupSettingsScreen> {
               _SettingsTile(
                 icon: Icons.chat_bubble_outline,
                 title: 'Message Permissions',
-                subtitle: 'Who can send messages',
+                subtitle: (group.permissions['sendMessages'] as bool?) ?? true
+                    ? 'Everyone can send messages'
+                    : 'Restricted',
                 onTap: () => context
                     .push('/groups/${widget.groupId}/permissions'),
               ),
               _SettingsTile(
                 icon: Icons.perm_media_outlined,
                 title: 'Media Sharing',
-                subtitle: 'Share photos, videos and files',
-                onTap: () {},
+                subtitle: (group.permissions['shareMedia'] as bool?) ?? true
+                    ? 'Allowed · Photos, videos and files'
+                    : 'Disabled for members',
+                onTap: () => context
+                    .push('/groups/${widget.groupId}/permissions'),
               ),
               _SettingsTile(
                 icon: Icons.push_pin_outlined,
                 title: 'Pinned Messages',
-                subtitle: '3 messages pinned',
+                subtitle: pinnedCount == null
+                    ? 'View pinned messages'
+                    : '$pinnedCount ${pinnedCount == 1 ? 'message' : 'messages'} pinned',
                 onTap: () => context.push('/groups/${widget.groupId}/pinned'),
               ),
               _SettingsTile(
@@ -278,7 +316,37 @@ class _GroupSettingsScreenState extends ConsumerState<GroupSettingsScreen> {
     );
   }
 
-  void _pickCategory() {
+  Future<void> _updateSetting(
+    Future<void> Function() action,
+    String successMessage,
+  ) async {
+    try {
+      await action();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(successMessage)),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not update setting. Please try again.')),
+      );
+    }
+  }
+
+  Future<void> _toggleNotifyNewMembers(bool next) async {
+    await _updateSetting(
+      () => ref.read(groupRepositoryProvider).updateGroupInfo(
+            groupId: widget.groupId,
+            notifyNewMembers: next,
+          ),
+      next
+          ? 'New member notifications enabled'
+          : 'New member notifications disabled',
+    );
+  }
+
+  void _pickCategory(String current) {
     showModalBottomSheet(
       context: context,
       backgroundColor: context.palette.surface,
@@ -302,7 +370,19 @@ class _GroupSettingsScreenState extends ConsumerState<GroupSettingsScreen> {
                 leading: const Icon(Icons.category_outlined,
                     color: Color(0xFF6D28D9)),
                 title: Text(c),
-                onTap: () => Navigator.pop(ctx),
+                trailing: c == current
+                    ? const Icon(Icons.check, color: Color(0xFF6D28D9))
+                    : null,
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _updateSetting(
+                    () => ref.read(groupRepositoryProvider).updateGroupInfo(
+                          groupId: widget.groupId,
+                          category: c,
+                        ),
+                    'Category updated to $c',
+                  );
+                },
               ),
           ],
         ),
@@ -310,7 +390,7 @@ class _GroupSettingsScreenState extends ConsumerState<GroupSettingsScreen> {
     );
   }
 
-  void _pickPrivacy() {
+  void _pickPrivacy(String current) {
     showModalBottomSheet(
       context: context,
       backgroundColor: context.palette.surface,
@@ -325,14 +405,38 @@ class _GroupSettingsScreenState extends ConsumerState<GroupSettingsScreen> {
               leading: const Icon(Icons.public, color: Color(0xFF6D28D9)),
               title: const Text('Public'),
               subtitle: const Text('Anyone can see group posts'),
-              onTap: () => Navigator.pop(ctx),
+              trailing: current == 'Public'
+                  ? const Icon(Icons.check, color: Color(0xFF6D28D9))
+                  : null,
+              onTap: () {
+                Navigator.pop(ctx);
+                _updateSetting(
+                  () => ref.read(groupRepositoryProvider).updateGroupInfo(
+                        groupId: widget.groupId,
+                        privacy: 'Public',
+                      ),
+                  'Group privacy set to Public',
+                );
+              },
             ),
             ListTile(
               leading: const Icon(Icons.lock_outline,
                   color: Color(0xFF6D28D9)),
               title: const Text('Private'),
               subtitle: const Text('Only members can see group posts'),
-              onTap: () => Navigator.pop(ctx),
+              trailing: current == 'Private'
+                  ? const Icon(Icons.check, color: Color(0xFF6D28D9))
+                  : null,
+              onTap: () {
+                Navigator.pop(ctx);
+                _updateSetting(
+                  () => ref.read(groupRepositoryProvider).updateGroupInfo(
+                        groupId: widget.groupId,
+                        privacy: 'Private',
+                      ),
+                  'Group privacy set to Private',
+                );
+              },
             ),
           ],
         ),
@@ -340,7 +444,7 @@ class _GroupSettingsScreenState extends ConsumerState<GroupSettingsScreen> {
     );
   }
 
-  void _pickVisibility() {
+  void _pickVisibility(String current) {
     showModalBottomSheet(
       context: context,
       backgroundColor: context.palette.surface,
@@ -356,14 +460,38 @@ class _GroupSettingsScreenState extends ConsumerState<GroupSettingsScreen> {
                   color: Color(0xFF6D28D9)),
               title: const Text('Visible'),
               subtitle: const Text('Appears in search and recommendations'),
-              onTap: () => Navigator.pop(ctx),
+              trailing: current == 'Visible'
+                  ? const Icon(Icons.check, color: Color(0xFF6D28D9))
+                  : null,
+              onTap: () {
+                Navigator.pop(ctx);
+                _updateSetting(
+                  () => ref.read(groupRepositoryProvider).updateGroupInfo(
+                        groupId: widget.groupId,
+                        visibility: 'Visible',
+                      ),
+                  'Group visibility set to Visible',
+                );
+              },
             ),
             ListTile(
               leading:
                   const Icon(Icons.visibility_off, color: Color(0xFF6D28D9)),
               title: const Text('Hidden'),
               subtitle: const Text('Only accessible via invite link'),
-              onTap: () => Navigator.pop(ctx),
+              trailing: current == 'Hidden'
+                  ? const Icon(Icons.check, color: Color(0xFF6D28D9))
+                  : null,
+              onTap: () {
+                Navigator.pop(ctx);
+                _updateSetting(
+                  () => ref.read(groupRepositoryProvider).updateGroupInfo(
+                        groupId: widget.groupId,
+                        visibility: 'Hidden',
+                      ),
+                  'Group visibility set to Hidden',
+                );
+              },
             ),
           ],
         ),
@@ -386,11 +514,18 @@ class _GroupSettingsScreenState extends ConsumerState<GroupSettingsScreen> {
           TextButton(
             onPressed: () async {
               Navigator.pop(ctx);
-              await ref
-                  .read(groupRepositoryProvider)
-                  .deleteGroup(widget.groupId);
-              if (!mounted) return;
-              context.go('/groups');
+              try {
+                await ref
+                    .read(groupRepositoryProvider)
+                    .deleteGroup(widget.groupId);
+                if (!mounted) return;
+                context.go('/groups');
+              } catch (_) {
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Could not delete group.')),
+                );
+              }
             },
             child: const Text('Delete',
                 style: TextStyle(color: Color(0xFFDC2626))),
@@ -400,6 +535,14 @@ class _GroupSettingsScreenState extends ConsumerState<GroupSettingsScreen> {
     );
   }
 }
+
+final _pinnedCountProvider =
+    StreamProvider.autoDispose.family<int, String>((ref, groupId) {
+  return ref
+      .watch(groupRepositoryProvider)
+      .streamPinnedMessages(groupId)
+      .map((list) => list.length);
+});
 
 final _groupStreamProvider =
     StreamProvider.autoDispose.family<GroupModel?, String>((ref, groupId) {
@@ -557,6 +700,8 @@ class _EditGroupInformationScreenState
   late final TextEditingController _name;
   late final TextEditingController _description;
   bool _saving = false;
+  bool _initialized = false;
+  File? _pickedPhoto;
 
   @override
   void initState() {
@@ -564,6 +709,7 @@ class _EditGroupInformationScreenState
     _name = TextEditingController(text: widget.group?.name ?? '');
     _description =
         TextEditingController(text: widget.group?.description ?? '');
+    _initialized = widget.group != null;
   }
 
   @override
@@ -573,15 +719,45 @@ class _EditGroupInformationScreenState
     super.dispose();
   }
 
+  Future<void> _pickPhoto() async {
+    final picker = ImagePicker();
+    final picked = await picker.pickImage(source: ImageSource.gallery);
+    if (picked != null && mounted) {
+      if (rejectOversizedMedia(
+        context,
+        picked,
+        maxBytes: MediaSizeLimits.avatarMaxImageBytes,
+        mediaLabel: 'group photo',
+      )) {
+        return;
+      }
+      setState(() => _pickedPhoto = File(picked.path));
+    }
+  }
+
   Future<void> _save() async {
     if (_saving) return;
+    final name = _name.text.trim();
+    if (name.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Group name cannot be empty')),
+      );
+      return;
+    }
     setState(() => _saving = true);
     try {
-      await ref.read(groupRepositoryProvider).updateGroupInfo(
-            groupId: widget.groupId,
-            name: _name.text.trim(),
-            description: _description.text.trim(),
-          );
+      final repo = ref.read(groupRepositoryProvider);
+      if (_pickedPhoto != null) {
+        await repo.updateGroupPhoto(
+          groupId: widget.groupId,
+          photo: _pickedPhoto!,
+        );
+      }
+      await repo.updateGroupInfo(
+        groupId: widget.groupId,
+        name: name,
+        description: _description.text.trim(),
+      );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Group updated')),
@@ -599,6 +775,13 @@ class _EditGroupInformationScreenState
   @override
   Widget build(BuildContext context) {
     const purplePrimary = Color(0xFF6D28D9);
+    final groupAsync = ref.watch(_groupStreamProvider(widget.groupId));
+    final liveGroup = groupAsync.valueOrNull ?? widget.group;
+    if (!_initialized && liveGroup != null) {
+      _initialized = true;
+      _name.text = liveGroup.name;
+      _description.text = liveGroup.description ?? '';
+    }
 
     return Scaffold(
       backgroundColor: context.palette.background,
@@ -634,6 +817,43 @@ class _EditGroupInformationScreenState
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          Center(
+            child: GestureDetector(
+              onTap: _saving ? null : _pickPhoto,
+              child: Stack(
+                children: [
+                  CircleAvatar(
+                    radius: 44,
+                    backgroundColor: context.palette.brandSoft,
+                    backgroundImage: _pickedPhoto != null
+                        ? FileImage(_pickedPhoto!) as ImageProvider
+                        : ((liveGroup?.photoUrl ?? '').isNotEmpty
+                            ? NetworkImage(liveGroup!.photoUrl!)
+                            : null),
+                    child: (_pickedPhoto == null &&
+                            (liveGroup?.photoUrl ?? '').isEmpty)
+                        ? const Icon(Icons.group,
+                            size: 40, color: purplePrimary)
+                        : null,
+                  ),
+                  Positioned(
+                    right: 0,
+                    bottom: 0,
+                    child: Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: const BoxDecoration(
+                        color: purplePrimary,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(Icons.camera_alt,
+                          size: 16, color: Colors.white),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
           Text('Group Name',
               style: TextStyle(
                   color: context.palette.textPrimary,
@@ -694,6 +914,9 @@ class GroupPermissionsScreen extends ConsumerStatefulWidget {
 
 class _GroupPermissionsScreenState
     extends ConsumerState<GroupPermissionsScreen> {
+  bool _loadedFromGroup = false;
+  bool _saving = false;
+
   // Member permissions
   bool _sendMessages = true;
   bool _shareMedia = true;
@@ -715,6 +938,63 @@ class _GroupPermissionsScreenState
   String _deleteMessages = 'Admins & Moderators';
   bool _restrictMembers = true;
   String _manageReports = 'Admins Only';
+
+  void _hydrateFromGroup(GroupModel? group) {
+    if (_loadedFromGroup || group == null) return;
+    _loadedFromGroup = true;
+    final p = group.permissions;
+    _sendMessages = (p['sendMessages'] as bool?) ?? true;
+    _shareMedia = (p['shareMedia'] as bool?) ?? true;
+    _addReactions = (p['addReactions'] as bool?) ?? true;
+    _mentionEveryone = (p['mentionEveryone'] as String?) ?? 'Everyone';
+    _editGroupInfo = (p['editGroupInfo'] as String?) ?? 'Admins & Moderators';
+    _pinMessages = (p['pinMessages'] as String?) ?? 'Admins Only';
+    _shareLinks = (p['shareLinks'] as String?) ?? 'Admins & Moderators';
+    _createPoll = (p['createPoll'] as String?) ?? 'Everyone';
+    _inviteNewMembers = (p['inviteNewMembers'] as bool?) ?? true;
+    _approveJoinRequests = (p['approveJoinRequests'] as bool?) ?? true;
+    _addAdministrators = (p['addAdministrators'] as String?) ?? 'Admins Only';
+    _deleteMessages = (p['deleteMessages'] as String?) ?? 'Admins & Moderators';
+    _restrictMembers = (p['restrictMembers'] as bool?) ?? true;
+    _manageReports = (p['manageReports'] as String?) ?? 'Admins Only';
+  }
+
+  Future<void> _savePermissions() async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      await ref.read(groupRepositoryProvider).updateGroupPermissions(
+        groupId: widget.groupId,
+        permissions: {
+          'sendMessages': _sendMessages,
+          'shareMedia': _shareMedia,
+          'addReactions': _addReactions,
+          'mentionEveryone': _mentionEveryone,
+          'editGroupInfo': _editGroupInfo,
+          'pinMessages': _pinMessages,
+          'shareLinks': _shareLinks,
+          'createPoll': _createPoll,
+          'inviteNewMembers': _inviteNewMembers,
+          'approveJoinRequests': _approveJoinRequests,
+          'addAdministrators': _addAdministrators,
+          'deleteMessages': _deleteMessages,
+          'restrictMembers': _restrictMembers,
+          'manageReports': _manageReports,
+        },
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Permissions saved')),
+      );
+      context.pop();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not save permissions.')),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -738,15 +1018,16 @@ class _GroupPermissionsScreenState
                 fontWeight: FontWeight.bold))),
         actions: [
           TextButton(
-            onPressed: () {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Permissions saved')),
-              );
-              context.pop();
-            },
-            child: const Text('Save',
-                style: TextStyle(
-                    color: purplePrimary, fontWeight: FontWeight.w700)),
+            onPressed: _saving ? null : _savePermissions,
+            child: _saving
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Text('Save',
+                    style: TextStyle(
+                        color: purplePrimary, fontWeight: FontWeight.w700)),
           ),
         ],
       ),
@@ -754,7 +1035,9 @@ class _GroupPermissionsScreenState
         loading: () => const Center(
             child: CircularProgressIndicator(color: purplePrimary)),
         error: (e, _) => const _SettingsError(),
-        data: (group) => ListView(
+        data: (group) {
+          _hydrateFromGroup(group);
+          return ListView(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           children: [
             // Header card
@@ -926,12 +1209,7 @@ class _GroupPermissionsScreenState
             SizedBox(
               width: double.infinity,
               child: ElevatedButton(
-                onPressed: () {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Permissions saved')),
-                  );
-                  context.pop();
-                },
+                onPressed: _saving ? null : _savePermissions,
                 style: ElevatedButton.styleFrom(
                   backgroundColor: purplePrimary,
                   foregroundColor: Colors.white,
@@ -939,14 +1217,22 @@ class _GroupPermissionsScreenState
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(14)),
                 ),
-                child: const Text('Save Permissions',
-                    style: TextStyle(
-                        fontSize: 14, fontWeight: FontWeight.bold)),
+                child: _saving
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Text('Save Permissions',
+                        style: TextStyle(
+                            fontSize: 14, fontWeight: FontWeight.bold)),
               ),
             ),
             const SizedBox(height: 24),
           ],
-        ),
+        );
+        },
       ),
     );
   }

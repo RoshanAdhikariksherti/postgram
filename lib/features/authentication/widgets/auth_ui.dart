@@ -94,13 +94,16 @@ class AuthLogoLockup extends StatelessWidget {
           children: [
             const PostgramMark(size: 30),
             const SizedBox(width: 10),
-            Text(
-              'Postgram',
-              style: TextStyle(
-                fontSize: size,
-                fontWeight: FontWeight.w800,
-                letterSpacing: -0.3,
-                color: context.palette.textPrimary,
+            Flexible(
+              child: Text(
+                'Postgram',
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: size,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.3,
+                  color: context.palette.textPrimary,
+                ),
               ),
             ),
           ],
@@ -117,22 +120,19 @@ class AuthLogoLockup extends StatelessWidget {
   }
 }
 
-/// Rounded violet tile with the Postgram bird mark.
+/// The Postgram app icon mark.
 class PostgramMark extends StatelessWidget {
   const PostgramMark({super.key, this.size = 32});
   final double size;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    return Image.asset(
+      'assets/app_icon.png',
       width: size,
       height: size,
-      decoration: BoxDecoration(
-        color: context.palette.brand,
-        borderRadius: BorderRadius.circular(size * 0.3),
-      ),
-      child: Icon(Icons.send_rounded,
-          color: context.palette.onBrand, size: size * 0.58),
+      fit: BoxFit.cover,
+      filterQuality: FilterQuality.high,
     );
   }
 }

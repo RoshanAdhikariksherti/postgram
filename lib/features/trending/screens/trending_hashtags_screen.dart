@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:postgram/core/design_system/components/postgram_nav_bar.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 import 'package:postgram/features/hashtags/repositories/hashtag_repository.dart';
 import 'package:postgram/features/trending/models/trending_topic_model.dart';
@@ -156,7 +155,9 @@ class _TrendingHashtagsScreenState
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-            child: Row(
+            child: Wrap(
+              spacing: 0,
+              runSpacing: 8,
               children: List.generate(_filters.length, (index) {
                 final selected = index == _selectedFilterIndex;
                 final (label, icon) = _filters[index];
@@ -241,7 +242,6 @@ class _TrendingHashtagsScreenState
           ),
         ],
       ),
-      bottomNavigationBar: const PostgramNavHost(activeIndex: 1),
     );
   }
 
@@ -268,6 +268,7 @@ class _TrendingHashtagsScreenState
           ],
         ),
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             Container(
               width: 28,
@@ -295,6 +296,7 @@ class _TrendingHashtagsScreenState
             const SizedBox(width: 10),
             Expanded(
               child: Column(
+                mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(topic.name,
@@ -319,8 +321,11 @@ class _TrendingHashtagsScreenState
               ),
             ),
             const SizedBox(width: 6),
+            // Kept intrinsic-width but the label is clamped so a long "Following"
+            // or a big system font scale can never push the row past the card.
             Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 InkWell(
                   onTap: () => _toggleFollow(topic),
@@ -328,6 +333,7 @@ class _TrendingHashtagsScreenState
                   child: Container(
                     padding:
                         const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    constraints: const BoxConstraints(maxWidth: 96),
                     decoration: BoxDecoration(
                       color:
                           isFollowing ? const Color(0xFFF1EEF9) : Colors.white,
@@ -338,6 +344,8 @@ class _TrendingHashtagsScreenState
                               : const Color(0xFFDDD9E8)),
                     ),
                     child: Text(isFollowing ? 'Following' : 'Follow',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                             color:
                                 isFollowing ? violet : context.palette.textPrimary,

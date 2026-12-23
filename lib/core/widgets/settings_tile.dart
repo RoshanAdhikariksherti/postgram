@@ -74,7 +74,7 @@ class SettingsTile extends StatelessWidget {
               ),
               if (trailing != null) ...[
                 const SizedBox(width: 8),
-                trailing!,
+                Flexible(child: trailing!),
               ],
               if (onTap != null && trailing == null)
                 Icon(

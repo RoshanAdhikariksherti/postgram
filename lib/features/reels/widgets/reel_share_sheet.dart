@@ -124,6 +124,14 @@ class _ReelShareSheetState extends ConsumerState<_ReelShareSheet> {
   Widget build(BuildContext context) {
     final palette = context.palette;
     final username = widget.reel.creator?.username ?? 'creator';
+    // Live bookmark state from reel_saves — the same source the feed, viewer and
+    // bookmarks use, so the Save toggle reflects real-time state. Falls back to
+    // the local flag while the stream is still warming up.
+    final liveSavedIds =
+        ref.watch(savedReelIdsProvider).valueOrNull ?? const <String>{};
+    final saved = liveSavedIds.isEmpty
+        ? _saved
+        : liveSavedIds.contains(widget.reel.id);
     return SafeArea(
       top: false,
       child: Padding(
@@ -180,10 +188,10 @@ class _ReelShareSheetState extends ConsumerState<_ReelShareSheet> {
                   onTap: _sendInMessages,
                 ),
                 _ShareAction(
-                  icon: _saved
+                  icon: saved
                       ? Icons.bookmark_rounded
                       : Icons.bookmark_border_rounded,
-                  label: _saved ? 'Saved' : 'Save',
+                  label: saved ? 'Saved' : 'Save',
                   onTap: _toggleSave,
                 ),
                 _ShareAction(

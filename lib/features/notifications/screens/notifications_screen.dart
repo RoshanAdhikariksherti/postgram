@@ -44,16 +44,41 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen>
 
     return Scaffold(
       appBar: AppBar(
-        title: AppBarTitleWithLogo(child: const Text('Notifications')),
+        title: const AppBarTitleWithLogo(
+          child: Text(
+            'Notifications',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
         actions: [
           TextButton(
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              visualDensity: VisualDensity.compact,
+            ),
             onPressed: uid == null
                 ? null
                 : () =>
                     ref.read(notificationRepositoryProvider).markAllRead(uid),
-            child: const Text('Mark all read'),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 120),
+              child: const FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  'Mark all read',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
           ),
-          const SizedBox(width: DesignTokens.space2),
+          IconButton(
+            tooltip: 'Notification preferences',
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.tune_rounded),
+            onPressed: () => context.push('/notifications/preferences'),
+          ),
         ],
         bottom: TabBar(
           controller: _tabController,
@@ -174,7 +199,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen>
   }
 }
 
-class _NotificationList extends StatelessWidget {
+class _NotificationList extends ConsumerWidget {
   final List<NotificationModel> items;
   const _NotificationList({required this.items});
 
@@ -194,12 +219,13 @@ class _NotificationList extends StatelessWidget {
       NotificationType.call => (Icons.call_rounded, DesignTokens.warning),
       NotificationType.liveInvite =>
         (Icons.podcasts_rounded, DesignTokens.brand),
+      NotificationType.live => (Icons.sensors_rounded, DesignTokens.brand),
       NotificationType.system => (Icons.star_rounded, DesignTokens.warning),
     };
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
 
@@ -210,6 +236,18 @@ class _NotificationList extends StatelessWidget {
         final (icon, color) = _style(n.type, cs);
         return StaggeredReveal(
           index: index,
+          child: Dismissible(
+          key: ValueKey(n.id),
+          direction: DismissDirection.endToStart,
+          background: Container(
+            alignment: Alignment.centerRight,
+            padding: const EdgeInsets.only(right: 20),
+            color: context.palette.negative,
+            child: const Icon(Icons.delete_outline_rounded, color: Colors.white),
+          ),
+          onDismissed: (_) {
+            ref.read(notificationRepositoryProvider).deleteNotification(n.id);
+          },
           child: ListTile(
           tileColor: n.isRead ? null : cs.primary.withValues(alpha: 0.05),
           leading: Stack(
@@ -253,7 +291,13 @@ class _NotificationList extends StatelessWidget {
             timeago.format(n.createdAt),
             style: theme.textTheme.bodySmall,
           ),
-          onTap: () => _openNotification(context, n),
+          onTap: () {
+            if (!n.isRead) {
+              ref.read(notificationRepositoryProvider).markRead(n.id);
+            }
+            _openNotification(context, n);
+          },
+        ),
         ),
         );
       },
@@ -261,13 +305,22 @@ class _NotificationList extends StatelessWidget {
   }
 
   void _openNotification(BuildContext context, NotificationModel notification) {
+    final path = notification.targetPath;
+    if (path != null &&
+        path.startsWith('/') &&
+        !path.contains('\\') &&
+        Uri.parse(path).pathSegments.every((s) => s.isNotEmpty)) {
+      context.go(path);
+      return;
+    }
     final targetId = switch (notification.type) {
       NotificationType.follow => notification.actorUid,
       NotificationType.like ||
       NotificationType.comment ||
       NotificationType.repost ||
       NotificationType.mention ||
-      NotificationType.liveInvite =>
+      NotificationType.liveInvite ||
+      NotificationType.live =>
         notification.postId,
       _ => null,
     };
@@ -276,7 +329,7 @@ class _NotificationList extends StatelessWidget {
         targetId.isEmpty ||
         targetId.contains('/') ||
         targetId.contains('\\')) {
-      context.go('/notifications');
+      context.push('/notifications/details', extra: notification);
       return;
     }
 
@@ -289,8 +342,13 @@ class _NotificationList extends StatelessWidget {
       NotificationType.mention =>
         '/post/$encodedTargetId',
       NotificationType.liveInvite => '/live/$encodedTargetId',
-      _ => '/notifications',
+      NotificationType.live => '/live/$encodedTargetId',
+      _ => null,
     };
-    context.go(route);
+    if (route == null) {
+      context.push('/notifications/details', extra: notification);
+    } else {
+      context.go(route);
+    }
   }
 }

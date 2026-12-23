@@ -183,7 +183,7 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                   const Spacer(),
                 ],
               ),
-              const AuthLogoLockup(size: 21),
+              const AuthLogoLockup(size: 21, showTagline: false),
               const SizedBox(height: 18),
               AuthCard(
                 child: Form(
@@ -191,14 +191,6 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const AuthTitle('Create Your Account', fontSize: 22),
-                      const SizedBox(height: 8),
-                      const AuthSubtitle(
-                        'Sign up to connect with friends, share your world, and '
-                        'belong to a global community.',
-                        fontSize: 13.5,
-                      ),
-                      const SizedBox(height: 20),
                       AuthField(
                         label: 'Full Name',
                         controller: _displayNameController,

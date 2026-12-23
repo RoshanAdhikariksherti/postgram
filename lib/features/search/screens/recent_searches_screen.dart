@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:postgram/core/design_system/components/postgram_nav_bar.dart';
 import 'package:postgram/features/search/models/search_models.dart';
 import 'package:postgram/features/search/providers/search_provider.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
@@ -177,7 +176,6 @@ class _RecentSearchesScreenState extends ConsumerState<RecentSearchesScreen> {
           ],
         ),
       ),
-      bottomNavigationBar: const PostgramNavHost(activeIndex: 0),
     );
   }
 

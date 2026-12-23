@@ -94,17 +94,37 @@ class _SchedulePostScreenState extends ConsumerState<SchedulePostScreen> {
   @override
   void initState() {
     super.initState();
-    // Set initial date to today and time to current time + 1 hour
-    _selectedDate = DateTime.now();
-    _selectedTime = TimeOfDay.now();
+    final scheduled = widget.post?.scheduledFor;
+    if (scheduled != null) {
+      _selectedDate = DateTime(scheduled.year, scheduled.month, scheduled.day);
+      _selectedTime = TimeOfDay(hour: scheduled.hour, minute: scheduled.minute);
+    } else {
+      final defaultTime = DateTime.now().add(const Duration(hours: 1));
+      _selectedDate = DateTime(defaultTime.year, defaultTime.month, defaultTime.day);
+      _selectedTime = TimeOfDay(hour: defaultTime.hour, minute: defaultTime.minute);
+    }
+    final postAudience = widget.post?.audience?.toLowerCase();
+    if (postAudience != null) {
+      for (final a in _audiences) {
+        if ((a['name'] as String).toLowerCase() == postAudience) {
+          _selectedAudience = a['name'] as String;
+          break;
+        }
+      }
+    }
   }
 
   Future<void> _selectDate(BuildContext context) async {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final initial = (_selectedDate != null && !_selectedDate!.isBefore(today))
+        ? _selectedDate!
+        : today;
     final DateTime? picked = await showDatePicker(
       context: context,
-      initialDate: _selectedDate ?? DateTime.now(),
-      firstDate: DateTime.now(),
-      lastDate: DateTime.now().add(const Duration(days: 365)),
+      initialDate: initial,
+      firstDate: today,
+      lastDate: today.add(const Duration(days: 365)),
       builder: (context, child) => Theme(
         data: Theme.of(context).copyWith(
           colorScheme: ColorScheme.light(
@@ -157,15 +177,11 @@ class _SchedulePostScreenState extends ConsumerState<SchedulePostScreen> {
   DateTime? _getScheduledDateTime() {
     if (_selectedDate == null || _selectedTime == null) return null;
 
-    final hour = _selectedTime!.period == DayPeriod.am
-        ? _selectedTime!.hour
-        : _selectedTime!.hour + 12;
-
     return DateTime(
       _selectedDate!.year,
       _selectedDate!.month,
       _selectedDate!.day,
-      hour % 24,
+      _selectedTime!.hour,
       _selectedTime!.minute,
     );
   }
@@ -261,9 +277,7 @@ class _SchedulePostScreenState extends ConsumerState<SchedulePostScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final cs = theme.colorScheme;
     final currentUser = ref.watch(authRepositoryProvider).currentUser;
-    final mediaQuery = MediaQuery.of(context);
     final isDarkMode = theme.brightness == Brightness.dark;
 
     // Calculate the scheduled date/time for preview
@@ -489,7 +503,14 @@ class _SchedulePostScreenState extends ConsumerState<SchedulePostScreen> {
                 const EdgeInsets.symmetric(horizontal: PostgramSpacing.space3),
             child: Row(
               children: [
+                Flexible(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
                 Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
                       Icons.favorite_rounded,
@@ -509,6 +530,7 @@ class _SchedulePostScreenState extends ConsumerState<SchedulePostScreen> {
                 ),
                 const SizedBox(width: PostgramSpacing.space3),
                 Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
                       Icons.chat_bubble_rounded,
@@ -528,6 +550,7 @@ class _SchedulePostScreenState extends ConsumerState<SchedulePostScreen> {
                 ),
                 const SizedBox(width: PostgramSpacing.space3),
                 Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
                       Icons.arrow_upward_rounded,
@@ -545,8 +568,16 @@ class _SchedulePostScreenState extends ConsumerState<SchedulePostScreen> {
                     ),
                   ],
                 ),
+                      ],
+                    ),
+                  ),
+                ),
                 const Spacer(),
                 IconButton(
+                  constraints:
+                      const BoxConstraints(minWidth: 32, minHeight: 32),
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
                   icon: Icon(
                     Icons.bookmark_border_rounded,
                     color: subtitleColor,
@@ -618,12 +649,15 @@ class _SchedulePostScreenState extends ConsumerState<SchedulePostScreen> {
                   size: 20,
                 ),
                 const SizedBox(width: PostgramSpacing.space2),
-                Text(
-                  dateText,
-                  style: TextStyle(
-                    fontFamily: PostgramTypography.fontFamily,
-                    fontSize: PostgramTypography.body,
-                    color: textColor,
+                Expanded(
+                  child: Text(
+                    dateText,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: PostgramTypography.fontFamily,
+                      fontSize: PostgramTypography.body,
+                      color: textColor,
+                    ),
                   ),
                 ),
                 const Spacer(),
@@ -651,15 +685,9 @@ class _SchedulePostScreenState extends ConsumerState<SchedulePostScreen> {
 
   Widget _buildTimeSection(BuildContext context) {
     final isDarkMode = Theme.of(context).brightness == Brightness.dark;
-    final textColor = isDarkMode
-        ? context.palette.textPrimary
-        : context.palette.textPrimary;
     final subtitleColor = isDarkMode
         ? context.palette.textSecondary
         : context.palette.textSecondary;
-
-    final timeText =
-        _selectedTime != null ? _formatTime(_selectedTime!) : 'Select Time';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -696,6 +724,12 @@ class _SchedulePostScreenState extends ConsumerState<SchedulePostScreen> {
             ),
             child: Row(
               children: [
+                Flexible(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
                 // Hour selector
                 Container(
                   padding: const EdgeInsets.symmetric(
@@ -799,6 +833,10 @@ class _SchedulePostScreenState extends ConsumerState<SchedulePostScreen> {
                     ),
                   ),
                 ),
+                      ],
+                    ),
+                  ),
+                ),
                 const Spacer(),
                 Icon(
                   Icons.arrow_forward_ios_rounded,
@@ -863,26 +901,31 @@ class _SchedulePostScreenState extends ConsumerState<SchedulePostScreen> {
                   size: 20,
                 ),
                 const SizedBox(width: PostgramSpacing.space2),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      _selectedTimeZone,
-                      style: TextStyle(
-                        fontFamily: PostgramTypography.fontFamily,
-                        fontSize: PostgramTypography.body,
-                        color: textColor,
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _selectedTimeZone,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: PostgramTypography.fontFamily,
+                          fontSize: PostgramTypography.body,
+                          color: textColor,
+                        ),
                       ),
-                    ),
-                    Text(
-                      _getTimeZoneOffset(),
-                      style: TextStyle(
-                        fontFamily: PostgramTypography.fontFamily,
-                        fontSize: PostgramTypography.caption,
-                        color: subtitleColor,
+                      Text(
+                        _getTimeZoneOffset(),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: PostgramTypography.fontFamily,
+                          fontSize: PostgramTypography.caption,
+                          color: subtitleColor,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
                 const Spacer(),
                 Icon(
@@ -1021,26 +1064,31 @@ class _SchedulePostScreenState extends ConsumerState<SchedulePostScreen> {
                   size: 20,
                 ),
                 const SizedBox(width: PostgramSpacing.space2),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      _selectedAudience,
-                      style: TextStyle(
-                        fontFamily: PostgramTypography.fontFamily,
-                        fontSize: PostgramTypography.body,
-                        color: textColor,
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _selectedAudience,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: PostgramTypography.fontFamily,
+                          fontSize: PostgramTypography.body,
+                          color: textColor,
+                        ),
                       ),
-                    ),
-                    Text(
-                      audience['desc'] as String,
-                      style: TextStyle(
-                        fontFamily: PostgramTypography.fontFamily,
-                        fontSize: PostgramTypography.caption,
-                        color: subtitleColor,
+                      Text(
+                        audience['desc'] as String,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: PostgramTypography.fontFamily,
+                          fontSize: PostgramTypography.caption,
+                          color: subtitleColor,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
                 const Spacer(),
                 Icon(
@@ -1088,35 +1136,45 @@ class _SchedulePostScreenState extends ConsumerState<SchedulePostScreen> {
                   ),
                 ),
               ),
-              ..._audiences
-                  .map((audience) => ListTile(
-                        leading: Icon(
-                          audience['icon'] as IconData,
-                          color: context.palette.brand,
-                          size: 24,
-                        ),
-                        title: Text(
-                          audience['name'] as String,
-                          style: PostgramTypography.bodyStyle(context),
-                        ),
-                        subtitle: Text(
-                          audience['desc'] as String,
-                          style: PostgramTypography.captionStyle(context),
-                        ),
-                        trailing: _selectedAudience == audience['name']
-                            ? Icon(
-                                Icons.check_circle_rounded,
-                                color: context.palette.brand,
-                              )
-                            : null,
-                        onTap: () {
-                          setState(() =>
-                              _selectedAudience = audience['name'] as String);
-                          context.pop();
-                        },
-                      ))
-                  .toList(),
-              const SizedBox(height: PostgramSpacing.space4),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ..._audiences
+                          .map((audience) => ListTile(
+                                leading: Icon(
+                                  audience['icon'] as IconData,
+                                  color: context.palette.brand,
+                                  size: 24,
+                                ),
+                                title: Text(
+                                  audience['name'] as String,
+                                  style: PostgramTypography.bodyStyle(context),
+                                ),
+                                subtitle: Text(
+                                  audience['desc'] as String,
+                                  style:
+                                      PostgramTypography.captionStyle(context),
+                                ),
+                                trailing: _selectedAudience == audience['name']
+                                    ? Icon(
+                                        Icons.check_circle_rounded,
+                                        color: context.palette.brand,
+                                      )
+                                    : null,
+                                onTap: () {
+                                  setState(() => _selectedAudience =
+                                      audience['name'] as String);
+                                  context.pop();
+                                },
+                              ))
+                          .toList(),
+                      const SizedBox(height: PostgramSpacing.space4),
+                    ],
+                  ),
+                ),
+              ),
             ],
           ),
         ),
@@ -1258,12 +1316,15 @@ class _SchedulePostScreenState extends ConsumerState<SchedulePostScreen> {
                 size: 20,
               ),
               const SizedBox(width: PostgramSpacing.space2),
-              Text(
-                'Scheduled for • $time, $date ($_selectedTimeZone)',
-                style: TextStyle(
-                  fontFamily: PostgramTypography.fontFamily,
-                  fontSize: PostgramTypography.body,
-                  color: textColor,
+              Expanded(
+                child: Text(
+                  'Scheduled for • $time, $date ($_selectedTimeZone)',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: PostgramTypography.fontFamily,
+                    fontSize: PostgramTypography.body,
+                    color: textColor,
+                  ),
                 ),
               ),
             ],
@@ -1274,8 +1335,6 @@ class _SchedulePostScreenState extends ConsumerState<SchedulePostScreen> {
   }
 
   Widget _buildConfirmButton(BuildContext context, String date, String time) {
-    final isDarkMode = Theme.of(context).brightness == Brightness.dark;
-
     return SizedBox(
       width: double.infinity,
       child: CustomButton(

@@ -6,10 +6,20 @@ export class MediasoupSFUServer {
   private worker?: Worker;
   private routers: Map<string, Router> = new Map();
 
+  isReady(): boolean {
+    return Boolean(this.worker && !this.worker.closed);
+  }
+
   async initialize() {
+    const rtcMinPort = Number(process.env.RTC_MIN_PORT || 40000);
+    const rtcMaxPort = Number(process.env.RTC_MAX_PORT || 49999);
+    if (!Number.isInteger(rtcMinPort) || !Number.isInteger(rtcMaxPort) || rtcMinPort < 1024 || rtcMaxPort > 65535 || rtcMinPort >= rtcMaxPort) {
+      throw new Error(`Invalid RTC port range: ${rtcMinPort}-${rtcMaxPort}`);
+    }
+
     this.worker = await createWorker({
-      rtcMinPort: 40000,
-      rtcMaxPort: 49999,
+      rtcMinPort,
+      rtcMaxPort,
     });
 
     this.worker.on('died', () => {
@@ -19,11 +29,15 @@ export class MediasoupSFUServer {
   }
 
   async getOrCreateRouter(roomId: string): Promise<Router> {
-    if (this.routers.has(roomId)) {
-      return this.routers.get(roomId)!;
+    const existing = this.routers.get(roomId);
+    if (existing) {
+      if (!existing.closed) {
+        return existing;
+      }
+      this.routers.delete(roomId);
     }
 
-    if (!this.worker) {
+    if (!this.worker || this.worker.closed) {
       throw new Error('Mediasoup worker not initialized');
     }
 
@@ -53,8 +67,23 @@ export class MediasoupSFUServer {
   removeRouter(roomId: string) {
     const router = this.routers.get(roomId);
     if (router) {
-      router.close();
+      if (!router.closed) {
+        router.close();
+      }
       this.routers.delete(roomId);
     }
+  }
+
+  async close() {
+    for (const [roomId, router] of this.routers.entries()) {
+      if (!router.closed) {
+        router.close();
+      }
+      this.routers.delete(roomId);
+    }
+    if (this.worker && !this.worker.closed) {
+      this.worker.close();
+    }
+    this.worker = undefined;
   }
 }

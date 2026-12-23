@@ -298,3 +298,111 @@ The messaging features in Postgram have been significantly enhanced with profess
 - Full Firebase integration
 
 These features provide a solid foundation for Phase 4 (Social Networking) and pave the way for Phase 5 (Group Messaging and Communities).
+
+---
+
+## Audit Update — Voice-Notes Dedup + ChatDetail Deep-Link (2026-12-22)
+
+The "Known Limitations" above are now **outdated**: voice recording, Cloudinary
+upload, Firestore voice-note metadata, inline playback (`just_audio`), image
+attachment and reply/edit/delete are all real Firestore-backed implementations.
+This section records the two remaining audit tasks and their verification status.
+
+### Classification key
+- **STATICALLY VERIFIED** — confirmed by reading current source + `dart analyze`.
+- **UNIT TEST EXECUTED** — `flutter test` actually run, green.
+- **NEEDS-RUNTIME-TEST** — requires a device/emulator or the Firestore rules emulator; not yet executed.
+
+### Task A — Duplicate voice recorder cleanup → STATICALLY VERIFIED
+`features/voice_notes/` contained a standalone recorder/player stack that
+duplicated the live Messaging composer recorder and wrote a second time to the
+`voice_notes` collection. It had **no callers in `lib/`**.
+
+- **Removed (dead duplicate):** `cubits/` (recorder + player cubits/states),
+  `screens/` (recorder + player screens), `widgets/` (recorder + player),
+  `services/voice_note_service.dart`, `repositories/voice_note_repository.dart`.
+- **Removed routes:** former `/voice-notes/*` GoRoutes (documented in
+  `app_router.dart` ~1746).
+- **Preserved:** live recorder `messaging/providers/audio_recorder_provider.dart`
+  + web/native shims `audio_recording_file.dart` / `audio_recording_file_web.dart`;
+  Cloudinary upload path; Firestore voice-note metadata write in
+  `chat_repository.sendMessage` (lines 283-318: id/messageId/conversationId/
+  senderId/senderName/senderPhotoUrl/audioUrl/duration/durationMs/size/sentAt/
+  isPlayed/expiresAt); inline playback via `just_audio`.
+- **Retained:** `voice_notes/models/voice_note_model.dart` — documents the
+  `voice_notes` Firestore shape and is covered by tests. Its fields are a
+  tolerant superset of what `chat_repository` writes (missing keys default).
+
+Evidence:
+- `git grep "features/voice_notes" -- lib ':!lib/features/voice_notes'` → empty (no external importer).
+- `git grep` for every deleted file path → only stale `.md` docs, no `lib/`/`test/` code refs.
+- `dart analyze lib` → **0 errors**.
+- `flutter test test/audio_recorder_provider_test.dart` → **1/1 passed** (web WAV encoder selection, UNIT TEST EXECUTED).
+
+### Task B — ChatDetail deep-link robustness → STATICALLY VERIFIED + UNIT TEST EXECUTED
+ChatDetail is opened from many entry points; several pass **no navigation
+extras** (notification tap `notification_service.dart:448`, market, notes strip).
+The screen now resolves the peer from conversation data instead of no-op'ing.
+
+- `_peerUid` is seeded from `widget.targetUid` (initState:110); when empty,
+  `_initDeepLinkPeer` resolves it via `_resolveRecipientUid` →
+  `chat_repository.getOtherParticipantUid(conversationId)` (repo:191-210).
+- `getOtherParticipantUid` reads `participants`, filters out the current user,
+  and **throws `StateError` unless there is exactly one other participant** —
+  this rejects group/invalid/deleted conversations and **prevents treating the
+  auth user as the recipient**.
+- Header (build:1824-1853): when `_peerUid` empty → no broken avatar; otherwise
+  `streamUser(_peerUid)` supplies live name/avatar with fallback chain
+  live displayName → live username → passed `targetName` → "Chat", and live
+  photoUrl → passed photoUrl.
+- `markMessagesRead` fires on normal entry (initState:141-148) **and** after
+  deep-link resolution (_initDeepLinkPeer:168-174); repo guards empty ids and
+  clears only `unread.<self>` via `set(merge)` so it never throws (repo:595-629).
+- Navigation extras (applied fix): NewChatScreen forwards
+  targetUid/targetName/targetPhotoUrl to ChatDetail (new_chat_screen:67-71, 462-464);
+  profile→new-chat→chat reuses the deterministic canonical `getConversationId`.
+
+Evidence:
+- `flutter test test/chat_repository_test.dart test/chat_detail_screen_test.dart`
+  → **9/9 passed** (participants canonicalization, recipient-mismatch reject,
+  signed-out reject, voice-upload-before-write, no-write-on-upload-fail,
+  composer send + recipient pass, failed-send keeps draft + error). UNIT TEST EXECUTED.
+
+### Regression matrix
+
+| Check | Status | How |
+|---|---|---|
+| Multiple consecutive sends | STATICALLY VERIFIED | send path single-writer; no unit loop — NEEDS-RUNTIME-TEST for ordering |
+| Unread badge increment | STATICALLY VERIFIED | `unread.$recipient increment(1)` repo:334 — NEEDS-RUNTIME-TEST on device |
+| Unread badge reset | STATICALLY VERIFIED | `markMessagesRead` clears own counter repo:628 |
+| Participant isolation | STATICALLY VERIFIED | rules get/list/update require membership (firestore.rules:1099-1121) |
+| Unauthorized unread modification | STATICALLY VERIFIED | `validUnreadChange()` gate rules:1155-1159 (own→0 only, other→+1 only, one key) |
+| Profile→chat navigation | STATICALLY VERIFIED | profile_screen:650 → new-chat extras |
+| Existing conversation reuse | STATICALLY VERIFIED | deterministic canonical `getConversationId` |
+| Deep-link ChatDetail init | STATICALLY VERIFIED + UNIT TEST EXECUTED | `_initDeepLinkPeer`; chat_detail_screen_test green |
+| Voice record/upload/playback/metadata | STATICALLY VERIFIED + UNIT TEST EXECUTED | audio_recorder test + repo voice tests |
+| Story-sharing navigation | STATICALLY VERIFIED | stories_screen:347 → new-chat (`storyToShare` branch) |
+| Loading / error / empty / retry | STATICALLY VERIFIED | StreamBuilder states; error path covered by failed-send draft test |
+
+### Rules / security — NOT deployed this session
+- `firestore.rules` `unread` allowlist + `validUnreadChange()` gate are present in
+  source. **The rules emulator was not run** and **no rules were deployed** —
+  enforcement is STATICALLY VERIFIED only. Deploy + emulator test remain a
+  user action (`firebase deploy --only firestore:rules` after `firebase login`).
+
+### Changed files this session
+- None (code). Both Task A and Task B were already implemented correctly in the
+  working tree by prior audit sessions; this session **verified** them and ran
+  the messaging unit suite. Stale audit docs (FINAL_DELIVERY_REPORT.md,
+  SCREENS.md, UIUX_*_AUDIT.md, PROJECT_AUDIT_STATUS.md, SCREEN_EFFECTS_AUDIT.md)
+  still list the removed `/voice-notes/*` screens — flagged for cleanup, not
+  edited here to avoid scope creep.
+
+### Residual risks / unresolved
+1. `getOtherParticipantUid` and the unread rules gate are **not** exercised by the
+   Firestore emulator or a real device this session → runtime behavior UNVERIFIED.
+2. Rules are not deployed; if an older deployed ruleset lacks the `unread`
+   allowlist/gate, send batches or reads could fail in production.
+3. Stale docs still reference deleted voice_notes screens (cosmetic, not code).
+4. Consecutive-send ordering and live badge increment/reset should be confirmed
+   on a device (NEEDS-RUNTIME-TEST).

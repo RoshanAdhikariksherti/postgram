@@ -43,19 +43,9 @@ class PostPollPreview extends ConsumerWidget {
           return PollPreview(
             poll: poll,
             showAuthor: false,
-            onVote: (option) async {
-              try {
-                await ref.read(pollRepositoryProvider).vote(
-                      pollId: poll.id,
-                      optionId: option.id,
-                    );
-              } catch (error) {
-                if (!context.mounted) return;
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('Could not record your vote: $error')),
-                );
-              }
-            },
+            onVote: (option) => ref
+                .read(pollRepositoryProvider)
+                .vote(pollId: poll.id, optionId: option.id),
           );
         },
       ),

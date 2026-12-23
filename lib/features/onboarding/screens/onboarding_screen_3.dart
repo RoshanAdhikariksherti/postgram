@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:postgram/core/utils/constants.dart' hide AppColors;
 import 'package:postgram/features/authentication/widgets/auth_ui.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 
@@ -10,28 +12,33 @@ class OnboardingScreen3 extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFFBFBFE),
+      backgroundColor: context.palette.background,
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-          child: Column(
+          child: LayoutBuilder(
+            builder: (context, constraints) => SingleChildScrollView(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                child: IntrinsicHeight(
+                  child: Column(
             children: [
               // Top Brand Title
-              const Center(
+              Center(
                 child: Text(
                   'Postgram',
                   style: TextStyle(
                     fontSize: 22,
                     fontWeight: FontWeight.w800,
                     letterSpacing: -0.4,
-                    color: Color(0xFF1E1B4B),
+                    color: context.palette.textPrimary,
                   ),
                 ),
               ),
               const SizedBox(height: 8),
 
               // Hero Illustration: Community vignettes (Tech, Audio, Gaming, Travel, Chat, Inclusion)
-              const Expanded(
+              const Flexible(
                 child: Center(
                   child: _FindYourCommunityIllustration(),
                 ),
@@ -39,14 +46,14 @@ class OnboardingScreen3 extends StatelessWidget {
               const SizedBox(height: 8),
 
               // Title & Subtitle
-              const Text(
+              Text(
                 'Find Your Community',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 28,
                   fontWeight: FontWeight.w800,
                   letterSpacing: -0.6,
-                  color: Color(0xFF0F172A),
+                  color: context.palette.textPrimary,
                 ),
               ),
               const SizedBox(height: 12),
@@ -72,8 +79,8 @@ class OnboardingScreen3 extends StatelessWidget {
                   Container(
                     width: 7,
                     height: 7,
-                    decoration: const BoxDecoration(
-                      color: Color(0xFFCBD5E1),
+                    decoration: BoxDecoration(
+                      color: context.palette.borderStrong,
                       shape: BoxShape.circle,
                     ),
                   ),
@@ -81,8 +88,8 @@ class OnboardingScreen3 extends StatelessWidget {
                   Container(
                     width: 7,
                     height: 7,
-                    decoration: const BoxDecoration(
-                      color: Color(0xFFCBD5E1),
+                    decoration: BoxDecoration(
+                      color: context.palette.borderStrong,
                       shape: BoxShape.circle,
                     ),
                   ),
@@ -90,8 +97,8 @@ class OnboardingScreen3 extends StatelessWidget {
                   Container(
                     width: 8,
                     height: 8,
-                    decoration: const BoxDecoration(
-                      color: Color(0xFF6D28D9),
+                    decoration: BoxDecoration(
+                      color: context.palette.brand,
                       shape: BoxShape.circle,
                     ),
                   ),
@@ -104,10 +111,14 @@ class OnboardingScreen3 extends StatelessWidget {
                 width: double.infinity,
                 height: 52,
                 child: ElevatedButton(
-                  onPressed: () => context.go('/account-setup'),
+                  onPressed: () async {
+                    final prefs = await SharedPreferences.getInstance();
+                    await prefs.setBool(AppConstants.prefsOnboardingKey, true);
+                    if (context.mounted) context.go('/account-setup');
+                  },
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF6D28D9),
-                    foregroundColor: Colors.white,
+                    backgroundColor: context.palette.brand,
+                    foregroundColor: context.palette.onBrand,
                     elevation: 0,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(26),
@@ -129,11 +140,15 @@ class OnboardingScreen3 extends StatelessWidget {
                 width: double.infinity,
                 height: 52,
                 child: OutlinedButton(
-                  onPressed: () => context.go('/login'),
+                  onPressed: () async {
+                    final prefs = await SharedPreferences.getInstance();
+                    await prefs.setBool(AppConstants.prefsOnboardingKey, true);
+                    if (context.mounted) context.go('/login');
+                  },
                   style: OutlinedButton.styleFrom(
                     backgroundColor: context.palette.surface,
-                    foregroundColor: const Color(0xFF6D28D9),
-                    side: const BorderSide(color: Color(0xFFE2E8F0)),
+                    foregroundColor: context.palette.brand,
+                    side: BorderSide(color: context.palette.border),
                     elevation: 0,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(26),
@@ -150,6 +165,10 @@ class OnboardingScreen3 extends StatelessWidget {
               ),
               const SizedBox(height: 12),
             ],
+          ),
+                ),
+              ),
+            ),
           ),
         ),
       ),

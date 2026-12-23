@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:postgram/core/services/storage/media_compression_service.dart';
+import 'package:postgram/core/widgets/media_size_guard.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 import 'package:postgram/shared/models/story_model.dart';
 
@@ -31,6 +32,14 @@ class _NewStoryScreenState extends State<NewStoryScreen> {
     try {
       final file = await _picker.pickImage(source: source);
       if (file != null && mounted) {
+        if (rejectOversizedMedia(
+          context,
+          file,
+          maxBytes: MediaSizeLimits.postMaxImageBytes,
+          mediaLabel: 'photo',
+        )) {
+          return;
+        }
         XFile finalFile = file;
         if (!kIsWeb && file.path.isNotEmpty) {
           final compressed = await const MediaCompressionService()
@@ -64,6 +73,14 @@ class _NewStoryScreenState extends State<NewStoryScreen> {
     try {
       final file = await _picker.pickVideo(source: source);
       if (file != null && mounted) {
+        if (rejectOversizedMedia(
+          context,
+          file,
+          maxBytes: MediaSizeLimits.storyMaxVideoBytes,
+          mediaLabel: 'video',
+        )) {
+          return;
+        }
         XFile finalFile = file;
         if (!kIsWeb && file.path.isNotEmpty) {
           final compressed = await const MediaCompressionService()
@@ -121,11 +138,14 @@ class _NewStoryScreenState extends State<NewStoryScreen> {
                     icon: Icon(Icons.close_rounded,
                         color: context.palette.textPrimary),
                   ),
-                  Text('New Story',
-                      style: TextStyle(
-                          color: context.palette.textPrimary,
-                          fontWeight: FontWeight.w700,
-                          fontSize: 17)),
+                  Flexible(
+                    child: Text('New Story',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            color: context.palette.textPrimary,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 17)),
+                  ),
                   const Spacer(),
                   TextButton.icon(
                     onPressed: () => context.push('/story/text-editor'),
@@ -182,9 +202,10 @@ class _NewStoryScreenState extends State<NewStoryScreen> {
             Expanded(
               child: _pickedMedia.isEmpty
                   ? Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(28),
-                        child: Column(
+                      child: SingleChildScrollView(
+                        child: Padding(
+                          padding: const EdgeInsets.all(28),
+                          child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Icon(Icons.add_photo_alternate_outlined,
@@ -211,6 +232,7 @@ class _NewStoryScreenState extends State<NewStoryScreen> {
                           ],
                         ),
                       ),
+                    ),
                     )
                   : GridView.builder(
                       padding: const EdgeInsets.all(12),
@@ -280,35 +302,43 @@ class _NewStoryScreenState extends State<NewStoryScreen> {
               ),
               child: Row(
                 children: [
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: context.palette.brandSoft,
-                      borderRadius: BorderRadius.circular(20),
+                  Flexible(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: context.palette.brandSoft,
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Text(
+                          _selectedIndex >= 0 ? '1 selected' : '0 selected',
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              color: context.palette.brand,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700)),
                     ),
-                    child: Text(
-                        _selectedIndex >= 0 ? '1 selected' : '0 selected',
-                        style: TextStyle(
-                            color: context.palette.brand,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700)),
                   ),
                   const Spacer(),
-                  ElevatedButton(
-                    onPressed: _selectedIndex < 0 ? null : _continueToStory,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: context.palette.brand,
-                      foregroundColor: Colors.white,
-                      disabledBackgroundColor: context.palette.brandContainer,
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 26, vertical: 13),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12)),
+                  Flexible(
+                    child: ElevatedButton(
+                      onPressed: _selectedIndex < 0 ? null : _continueToStory,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: context.palette.brand,
+                        foregroundColor: Colors.white,
+                        disabledBackgroundColor: context.palette.brandContainer,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 18, vertical: 13),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                      ),
+                      child: const FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('Add to Story',
+                            style: TextStyle(
+                                fontWeight: FontWeight.w700, fontSize: 13.5)),
+                      ),
                     ),
-                    child: const Text('Add to Story',
-                        style: TextStyle(
-                            fontWeight: FontWeight.w700, fontSize: 13.5)),
                   ),
                 ],
               ),

@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:postgram/core/design_system/colors.dart';
-import 'package:postgram/core/design_system/components/postgram_nav_bar.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 import 'package:postgram/core/widgets/avatar_widget.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
@@ -103,7 +102,6 @@ class StoriesDiscoveryScreen extends ConsumerWidget {
           ],
         ),
       ),
-      bottomNavigationBar: const PostgramNavHost(activeIndex: 0),
     );
   }
 
@@ -307,14 +305,17 @@ class _SectionHeader extends StatelessWidget {
       ),
       child: Row(
         children: [
-          Text(
-            title,
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-              color: palette.textPrimary,
-              fontWeight: FontWeight.w700,
+          Expanded(
+            child: Text(
+              title,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                color: palette.textPrimary,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
-          const Spacer(),
+          const SizedBox(width: 8),
           if (trailing != null)
             Text(
               trailing!,

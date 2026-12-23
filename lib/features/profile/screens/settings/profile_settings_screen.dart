@@ -6,6 +6,8 @@ import 'package:go_router/go_router.dart';
 import 'package:postgram/core/utils/constants.dart' hide AppColors;
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 import 'package:postgram/features/profiles/repositories/profile_repository.dart';
+import 'package:postgram/features/settings/providers/settings_providers.dart';
+import 'package:postgram/features/settings/repositories/settings_repository.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 
 /// Profile Settings Screen matching a (61).png
@@ -169,20 +171,15 @@ class ProfileSettingsScreen extends ConsumerWidget {
               _SettingsItemData(
                 icon: Icons.verified_user_outlined,
                 title: 'Verification information',
-                subtitle: 'Verify your identity for a verified badge',
-                onTap: () => showDialog<void>(
+                subtitle: (profile?.isVerified ?? false)
+                    ? 'Your account is verified'
+                    : 'Request a verified badge for your account',
+                onTap: () => showModalBottomSheet<void>(
                   context: context,
-                  builder: (context) => AlertDialog(
-                    title: const Text('Verification'),
-                    content: const Text(
-                      'Identity verification requests are not supported in this build.',
-                    ),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.of(context).pop(),
-                        child: const Text('Close'),
-                      ),
-                    ],
+                  isScrollControlled: true,
+                  showDragHandle: true,
+                  builder: (_) => _VerificationSheet(
+                    isVerified: profile?.isVerified ?? false,
                   ),
                 ),
               ),
@@ -349,4 +346,242 @@ class _SettingsItemData {
     required this.subtitle,
     required this.onTap,
   });
+}
+
+/// Real verified-badge request flow.
+///
+/// Shows the live verification status and, when not yet verified, submits a
+/// genuine request: a `support_tickets` document (category `verification`) plus
+/// a pending marker in the owner's preferences document. The pending state is
+/// persisted and reloaded, so the request survives restarts.
+class _VerificationSheet extends ConsumerStatefulWidget {
+  const _VerificationSheet({required this.isVerified});
+
+  final bool isVerified;
+
+  @override
+  ConsumerState<_VerificationSheet> createState() => _VerificationSheetState();
+}
+
+class _VerificationSheetState extends ConsumerState<_VerificationSheet> {
+  final TextEditingController _reasonCtrl = TextEditingController();
+  bool _loading = true;
+  bool _submitting = false;
+  bool _pending = false;
+  String? _submittedAt;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _reasonCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final raw = await ref.read(settingsRepositoryProvider).loadRawSettings();
+      if (!mounted) return;
+      setState(() {
+        _pending = raw['verificationRequested'] == true;
+        _submittedAt = raw['verificationRequestedAt']?.toString();
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e.toString();
+      });
+    }
+  }
+
+  Future<void> _submit() async {
+    final reason = _reasonCtrl.text.trim();
+    if (reason.length < 10) {
+      setState(() => _error = 'Please describe why you qualify (at least 10 characters).');
+      return;
+    }
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+    try {
+      await ref.read(settingsRepositoryProvider).createSupportTicket(
+            category: 'verification',
+            description: 'Verification badge request: $reason',
+          );
+      await ref.read(settingsControllerProvider.notifier).update({
+        'verificationRequested': true,
+        'verificationRequestedAt': DateTime.now().toIso8601String(),
+      });
+      if (!mounted) return;
+      setState(() {
+        _pending = true;
+        _submittedAt = DateTime.now().toIso8601String();
+      });
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Verification request submitted.')),
+        );
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = 'Could not submit request: $e');
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  String _formatDate(String? iso) {
+    if (iso == null || iso.isEmpty) return '';
+    final parsed = DateTime.tryParse(iso);
+    if (parsed == null) return '';
+    return '${parsed.year}-${parsed.month.toString().padLeft(2, '0')}-'
+        '${parsed.day.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+            20, 4, 20, MediaQuery.of(context).viewInsets.bottom + 20),
+        child: _loading
+            ? const SizedBox(
+                height: 120,
+                child: Center(child: CircularProgressIndicator()),
+              )
+            : SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'Verification',
+                      style: TextStyle(
+                        color: palette.textPrimary,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    if (widget.isVerified)
+                      _statusCard(
+                        palette,
+                        icon: Icons.verified_rounded,
+                        color: palette.brand,
+                        title: 'Your account is verified',
+                        body:
+                            'You have the verified badge on your profile. No further action is needed.',
+                      )
+                    else if (_pending)
+                      _statusCard(
+                        palette,
+                        icon: Icons.hourglass_top_rounded,
+                        color: Colors.amber,
+                        title: 'Request under review',
+                        body: _submittedAt == null
+                            ? 'Our team is reviewing your verification request.'
+                            : 'Our team is reviewing your verification request submitted on ${_formatDate(_submittedAt)}.',
+                      )
+                    else ...[
+                      Text(
+                        'Request the verified badge to confirm your identity and build trust with your audience.',
+                        style: TextStyle(
+                          color: palette.textSecondary,
+                          fontSize: 13,
+                          height: 1.5,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _reasonCtrl,
+                        maxLines: 4,
+                        maxLength: 500,
+                        decoration: const InputDecoration(
+                          labelText: 'Why do you qualify for verification?',
+                          hintText:
+                              'e.g. I am a public creator and want to confirm my identity…',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      if (_error != null) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          _error!,
+                          style: TextStyle(
+                              color: palette.negative, fontSize: 12),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      FilledButton.icon(
+                        onPressed: _submitting ? null : _submit,
+                        icon: _submitting
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                    strokeWidth: 2, color: Colors.white),
+                              )
+                            : const Icon(Icons.verified_user_outlined),
+                        label: Text(_submitting ? 'Submitting…' : 'Submit request'),
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                    TextButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: const Text('Close'),
+                    ),
+                  ],
+                ),
+              ),
+      ),
+    );
+  }
+
+  Widget _statusCard(Palette palette, {
+    required IconData icon,
+    required Color color,
+    required String title,
+    required String body,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, color: color, size: 26),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title,
+                    style: TextStyle(
+                        color: palette.textPrimary,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 14)),
+                const SizedBox(height: 4),
+                Text(body,
+                    style: TextStyle(
+                        color: palette.textSecondary,
+                        fontSize: 12.5,
+                        height: 1.45)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

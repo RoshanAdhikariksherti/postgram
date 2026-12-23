@@ -1,21 +1,53 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:postgram/core/effects/press_scale.dart';
 import 'package:postgram/core/widgets/avatar_widget.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 import 'package:postgram/features/messaging/repositories/chat_repository.dart';
 import 'package:postgram/features/notes/models/note_model.dart';
 import 'package:postgram/features/notes/repositories/notes_repository.dart';
+import 'package:postgram/features/presence/services/presence_service.dart';
 import 'package:postgram/shared/models/message_model.dart';
 
 /// Instagram-style horizontal 24-hour Notes strip shown at the top of Messages.
+///
+/// When [includeOnlineUsers] is true, online users continue in the *same*
+/// horizontal row after the note bubbles (deduped against users who already
+/// have a note bubble), instead of a second strip below.
 class NotesStrip extends ConsumerWidget {
-  const NotesStrip({super.key, required this.currentUid});
+  const NotesStrip({
+    super.key,
+    required this.currentUid,
+    this.includeOnlineUsers = false,
+  });
 
   final String currentUid;
+  final bool includeOnlineUsers;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    if (!includeOnlineUsers) {
+      return _buildList(context, ref, const <QueryDocumentSnapshot<
+        Map<String, dynamic>
+      > >[]);
+    }
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: FirebaseFirestore.instance
+          .collection('users')
+          .limit(30)
+          .snapshots(),
+      builder: (context, snap) =>
+          _buildList(context, ref, snap.data?.docs ?? const []),
+    );
+  }
+
+  Widget _buildList(
+    BuildContext context,
+    WidgetRef ref,
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> userDocs,
+  ) {
     final notesAsync = ref.watch(activeNotesProvider);
     final currentUser = ref.watch(authRepositoryProvider).currentUser;
 
@@ -30,6 +62,18 @@ class NotesStrip extends ConsumerWidget {
       }
     }
 
+    // Online users continue after the notes, skipping anyone who already has
+    // a note bubble in this row (and the current user).
+    final notedUids = <String>{
+      if (ownNote != null) ownNote.uid,
+      for (final note in friendNotes) note.uid,
+    };
+    final onlineUsers = userDocs
+        .where((d) => d.id != currentUid)
+        .where((d) => !notedUids.contains(d.id))
+        .where((d) => isUserOnline(d.data()))
+        .toList();
+
     final displayName = (currentUser?.displayName?.trim().isNotEmpty ?? false)
         ? currentUser!.displayName!.trim()
         : 'You';
@@ -38,12 +82,14 @@ class NotesStrip extends ConsumerWidget {
         : 'user';
     final photoUrl = currentUser?.photoURL;
 
+    final total = 1 + friendNotes.length + onlineUsers.length;
+
     return SizedBox(
       height: 118,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.fromLTRB(14, 8, 14, 6),
-        itemCount: 1 + friendNotes.length,
+        itemCount: total,
         separatorBuilder: (_, __) => const SizedBox(width: 14),
         itemBuilder: (context, index) {
           if (index == 0) {
@@ -66,25 +112,27 @@ class NotesStrip extends ConsumerWidget {
             );
           }
 
-          final note = friendNotes[index - 1];
-          final label = note.displayName.isNotEmpty
-              ? note.displayName.split(' ').first
-              : note.username;
-          return _NoteBubbleTile(
-            label: label,
-            bubbleText: note.displayText,
-            photoUrl: note.photoUrl,
-            fallbackName: label,
-            hasNote: true,
-            isOwn: false,
-            onTap: () => _openNoteViewer(
-              context,
-              ref,
-              note,
-              senderUsername: username,
-              senderDisplayName: displayName,
-              senderPhotoUrl: photoUrl,
-            ),
+          if (index <= friendNotes.length) {
+            final note = friendNotes[index - 1];
+            final label = note.displayName.isNotEmpty
+                ? note.displayName.split(' ').first
+                : note.username;
+            return _NoteBubbleTile(
+              label: label,
+              bubbleText: note.displayText,
+              photoUrl: note.photoUrl,
+              fallbackName: label,
+              hasNote: true,
+              isOwn: false,
+              onTap: () => showNoteReplySheet(context, ref, note),
+            );
+          }
+
+          final doc = onlineUsers[index - friendNotes.length - 1];
+          return _OnlineUserTile(
+            currentUid: currentUid,
+            uid: doc.id,
+            data: doc.data(),
           );
         },
       ),
@@ -126,49 +174,133 @@ class NotesStrip extends ConsumerWidget {
       ),
     );
   }
+}
 
-  Future<void> _openNoteViewer(
-    BuildContext context,
-    WidgetRef ref,
-    NoteModel note, {
-    required String senderUsername,
-    required String senderDisplayName,
-    String? senderPhotoUrl,
-  }) async {
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (sheetContext) => _NoteViewerSheet(
-        note: note,
-        onReply: (replyText) async {
-          final chatRepo = ref.read(chatRepositoryProvider);
-          final conversationId = await chatRepo.ensureDirectConversation(
-            firstUid: currentUid,
-            secondUid: note.uid,
-          );
-          await chatRepo.sendMessage(
+/// Opens the viewer/reply sheet for another user's active note. Sending a
+/// reply creates (or reuses) a direct conversation through [ChatRepository],
+/// posts the reply message, then jumps into that conversation.
+Future<void> showNoteReplySheet(
+  BuildContext context,
+  WidgetRef ref,
+  NoteModel note,
+) async {
+  final user = ref.read(authRepositoryProvider).currentUser;
+  if (user == null) return;
+  final currentUid = user.uid;
+
+  final senderDisplayName = (user.displayName?.trim().isNotEmpty ?? false)
+      ? user.displayName!.trim()
+      : 'You';
+  final emailUsername = user.email?.split('@').first ?? '';
+  final senderUsername = emailUsername.isNotEmpty ? emailUsername : 'user';
+  final senderPhotoUrl = user.photoURL;
+
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (sheetContext) => _NoteViewerSheet(
+      note: note,
+      onReply: (replyText) async {
+        final chatRepo = ref.read(chatRepositoryProvider);
+        final conversationId = await chatRepo.ensureDirectConversation(
+          firstUid: currentUid,
+          secondUid: note.uid,
+        );
+        await chatRepo.sendMessage(
+          conversationId: conversationId,
+          recipientUid: note.uid,
+          message: MessageModel(
+            id: '',
             conversationId: conversationId,
-            recipientUid: note.uid,
-            message: MessageModel(
-              id: '',
-              conversationId: conversationId,
-              senderUid: currentUid,
-              senderUsername: senderUsername,
-              senderDisplayName: senderDisplayName,
-              senderPhotoUrl: senderPhotoUrl,
-              content: 'Replied to your note "${note.displayText}": $replyText',
-              createdAt: DateTime.now(),
-            ),
+            senderUid: currentUid,
+            senderUsername: senderUsername,
+            senderDisplayName: senderDisplayName,
+            senderPhotoUrl: senderPhotoUrl,
+            content: 'Replied to your note "${note.displayText}": $replyText',
+            createdAt: DateTime.now(),
+          ),
+        );
+        if (context.mounted) {
+          Navigator.of(sheetContext).pop();
+          context.push(
+            '/messaging/chat/$conversationId',
+            extra: <String, dynamic>{'targetUid': note.uid},
           );
-          if (context.mounted) {
-            Navigator.of(sheetContext).pop();
-            context.push(
-              '/messaging/chat/$conversationId',
-              extra: <String, dynamic>{'targetUid': note.uid},
-            );
-          }
+        }
+      },
+    ),
+  );
+}
+
+/// Online-user bubble that continues the Notes row: avatar with the live dot,
+/// name below, tap opens (or creates) the direct conversation.
+class _OnlineUserTile extends ConsumerWidget {
+  const _OnlineUserTile({
+    required this.currentUid,
+    required this.uid,
+    required this.data,
+  });
+
+  final String currentUid;
+  final String uid;
+  final Map<String, dynamic> data;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final cs = Theme.of(context).colorScheme;
+    final name = (data['displayName'] as String?)?.trim();
+    final username = (data['username'] as String?)?.trim();
+    final label = (name != null && name.isNotEmpty)
+        ? name
+        : (username != null && username.isNotEmpty ? username : 'User');
+    final photoUrl = data['photoUrl'] as String?;
+
+    return PressScale(
+      child: GestureDetector(
+        onTap: () async {
+          final convId = await ref
+              .read(chatRepositoryProvider)
+              .ensureDirectConversation(
+                firstUid: currentUid,
+                secondUid: uid,
+              );
+          if (!context.mounted) return;
+          context.push(
+            '/messaging/chat/$convId',
+            extra: {
+              'targetUid': uid,
+              'targetName': label,
+              'targetPhotoUrl': photoUrl,
+            },
+          );
         },
+        child: SizedBox(
+          width: 78,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              AvatarWidget(
+                photoUrl: photoUrl,
+                name: label,
+                radius: 28,
+                isOnline: true,
+              ),
+              const SizedBox(height: 6),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: cs.onSurface,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

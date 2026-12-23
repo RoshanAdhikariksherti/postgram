@@ -1,12 +1,14 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:postgram/core/design_system/components/postgram_nav_bar.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 import 'package:postgram/features/followers/repositories/follow_repository.dart';
+import 'package:postgram/features/messaging/repositories/chat_repository.dart';
 import 'package:postgram/features/profiles/repositories/profile_repository.dart';
 import 'package:postgram/shared/models/user_profile.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
@@ -92,7 +94,6 @@ class _TagPeopleScreenState extends ConsumerState<TagPeopleScreen> {
           ],
         ),
       ),
-      bottomNavigationBar: const PostgramNavHost(activeIndex: 2),
     );
   }
 
@@ -421,11 +422,19 @@ class _TagPeopleScreenState extends ConsumerState<TagPeopleScreen> {
 
   Widget _suggestionCards(AsyncValue<List<UserProfile>> async) {
     return async.when(
-      loading: () =>
-          LinearProgressIndicator(color: context.palette.brand, minHeight: 2),
-      error: (_, __) => SizedBox.shrink(),
+      loading: () => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 24),
+        child: Center(
+          child: CircularProgressIndicator(color: context.palette.brand),
+        ),
+      ),
+      error: (_, __) => const SizedBox.shrink(),
       data: (users) {
-        if (users.isEmpty) return SizedBox.shrink();
+        if (users.isEmpty) return const SizedBox.shrink();
+        // A long list of people scrolls VERTICALLY (like Facebook / Telegram tag
+        // pickers) instead of a cramped horizontal strip — horizontal hides
+        // most suggestions and is meaningless once there are many users.
+        final shown = users.take(40).toList();
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -435,63 +444,13 @@ class _TagPeopleScreenState extends ConsumerState<TagPeopleScreen> {
                     fontSize: 18,
                     fontWeight: FontWeight.w700)),
             SizedBox(height: 10),
-            SizedBox(
-              height: 112,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: users.take(8).length,
-                separatorBuilder: (_, __) => SizedBox(width: 10),
-                itemBuilder: (context, index) {
-                  final user = users[index];
-                  final tagged = _isTagged(user);
-                  return SizedBox(
-                    width: 116,
-                    child: Material(
-                      color: context.palette.surface,
-                      borderRadius: BorderRadius.circular(16),
-                      child: InkWell(
-                        onTap: () => _toggleTag(user),
-                        borderRadius: BorderRadius.circular(16),
-                        child: Padding(
-                          padding: EdgeInsets.all(10),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  _avatar(user, 20),
-                                  const Spacer(),
-                                  Icon(
-                                    tagged
-                                        ? Icons.check_circle_rounded
-                                        : Icons.add_circle_outline,
-                                    color: context.palette.brand,
-                                    size: 19,
-                                  ),
-                                ],
-                              ),
-                              const Spacer(),
-                              Text(user.username,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
-                                      color: context.palette.textPrimary)),
-                              Text(user.displayName,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                      fontSize: 10.5,
-                                      color: context.palette.textSecondary)),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  );
-                },
-              ),
+            ListView.separated(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              padding: EdgeInsets.zero,
+              itemCount: shown.length,
+              separatorBuilder: (_, __) => const SizedBox(height: 8),
+              itemBuilder: (context, index) => _personTile(shown[index]),
             ),
           ],
         );
@@ -649,23 +608,109 @@ class _TagPeopleScreenState extends ConsumerState<TagPeopleScreen> {
   }
 }
 
-// Real suggested accounts.
-final _suggestedProvider = FutureProvider.autoDispose<List<UserProfile>>((ref) {
-  try {
-    return ref.watch(profileRepositoryProvider).getSuggestedUsers(limit: 12);
-  } catch (_) {
-    // The screen stays usable when the backend is not reachable.
-    return <UserProfile>[];
+// Tag-People suggestions, ranked with the same affinity idea Facebook and
+// Telegram use for "who to suggest": the people you actually interact with
+// surface first. Signals, strongest first:
+//   1. Direct-chat recency  — exponential decay on hours since the last DM
+//      (Telegram ranks forward/tag lists by recent chats).
+//   2. Direct-chat frequency — how many conversations you share.
+//   3. Connection           — accounts you already follow (Facebook affinity).
+//   4. Verified / popularity — small tiebreak so discovery stays sensible.
+// Candidate pool = following ∪ recent chat peers ∪ discovered accounts, so the
+// list is never empty even for a brand-new account with no DMs yet.
+final _suggestedProvider = FutureProvider.autoDispose<List<UserProfile>>((
+  ref,
+) async {
+  final uid = ref.watch(authStateProvider).valueOrNull?.uid ?? '';
+  if (uid.isEmpty) return const <UserProfile>[];
+  final followRepo = ref.watch(followRepositoryProvider);
+  final profileRepo = ref.watch(profileRepositoryProvider);
+  final chatRepo = ref.watch(chatRepositoryProvider);
+
+  final results = await Future.wait(<Future<Object?>>[
+    followRepo.getFollowing(uid, limit: 50),
+    chatRepo.streamConversations(uid).first,
+    profileRepo.getSuggestedUsers(limit: 20),
+  ]);
+  final following = results[0] as List<UserProfile>;
+  final conversations = results[1] as List<Map<String, dynamic>>;
+  final discovered = results[2] as List<UserProfile>;
+
+  // Per-peer direct-chat signals from the conversation list.
+  final lastChat = <String, DateTime>{};
+  final chatCount = <String, int>{};
+  for (final conv in conversations) {
+    final parts = List<String>.from(conv['participants'] as List? ?? const []);
+    if (parts.length != 2) continue; // direct chats only, skip group threads
+    final peer = parts.firstWhere((p) => p != uid, orElse: () => '');
+    if (peer.isEmpty) continue;
+    chatCount[peer] = (chatCount[peer] ?? 0) + 1;
+    final at = _conversationTime(conv);
+    if (at != null) {
+      final prev = lastChat[peer];
+      if (prev == null || at.isAfter(prev)) lastChat[peer] = at;
+    }
   }
+
+  // Candidate pool, then resolve chat peers missing from following/discovered.
+  final byUid = <String, UserProfile>{};
+  for (final u in following) {
+    byUid[u.uid] = u;
+  }
+  for (final u in discovered) {
+    byUid.putIfAbsent(u.uid, () => u);
+  }
+  final missingPeers = chatCount.keys
+      .where((p) => p != uid && !byUid.containsKey(p))
+      .take(15)
+      .toList();
+  if (missingPeers.isNotEmpty) {
+    final fetched = await Future.wait(
+      missingPeers.map(profileRepo.getUserProfile),
+    );
+    for (final p in fetched) {
+      if (p != null) byUid[p.uid] = p;
+    }
+  }
+
+  final followingSet = following.map((u) => u.uid).toSet();
+  final now = DateTime.now();
+
+  double score(UserProfile u) {
+    var s = 0.0;
+    final lc = lastChat[u.uid];
+    if (lc != null) {
+      final hours = now.difference(lc).inHours;
+      final capped = hours < 0 ? 0 : (hours > 24 * 60 ? 24 * 60 : hours);
+      s += 6.0 * math.exp(-capped / 72); // ~2-day recency half-life feel
+    }
+    final cc = chatCount[u.uid] ?? 0;
+    if (cc > 0) s += math.min(cc, 10) * 0.6;
+    if (followingSet.contains(u.uid)) s += 2.5;
+    if (u.isVerified) s += 0.5;
+    s += (math.log(u.followersCount + 1) / math.ln10) * 0.2;
+    return s;
+  }
+
+  final candidates = byUid.values.where((u) => u.uid != uid).toList()
+    ..sort((a, b) => score(b).compareTo(score(a)));
+  return candidates;
 });
+
+/// Activity time of a conversation doc: the ISO `lastMessageTime` when present,
+/// otherwise the server `updatedAt` timestamp.
+DateTime? _conversationTime(Map<String, dynamic> conv) {
+  final last = conv['lastMessageTime'];
+  if (last is String) return DateTime.tryParse(last)?.toLocal();
+  final updated = conv['updatedAt'];
+  if (updated is Timestamp) return updated.toDate();
+  if (updated is String) return DateTime.tryParse(updated)?.toLocal();
+  return null;
+}
 
 // Live user search as the query changes.
 final _searchProvider =
     FutureProvider.autoDispose.family<List<UserProfile>, String>((ref, query) {
   if (query.trim().isEmpty) return Future.value(<UserProfile>[]);
-  try {
-    return ref.watch(followRepositoryProvider).searchUsers(query.trim()).first;
-  } catch (_) {
-    return Future.value(<UserProfile>[]);
-  }
+  return ref.watch(followRepositoryProvider).searchUsers(query.trim()).first;
 });

@@ -3,7 +3,6 @@ import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:postgram/core/design_system/borders.dart';
-import 'package:postgram/core/design_system/colors.dart';
 import 'package:postgram/core/design_system/icons.dart';
 import 'package:postgram/core/design_system/spacing.dart';
 
@@ -157,7 +156,10 @@ class DraftsNotifier extends StateNotifier<DraftsState> {
 
   /// Set sort option
   void setSortOption(DraftSortOption option) {
-    state = state.copyWith(sortOption: option);
+    final sorted = ref
+        .read(draftRepositoryProvider)
+        .sortDrafts([...state.drafts], option);
+    state = state.copyWith(sortOption: option, drafts: sorted);
   }
 
   /// Set search query
@@ -205,11 +207,24 @@ final draftsProvider = StateNotifierProvider<DraftsNotifier, DraftsState>(
 );
 
 /// Main drafts screen
-class DraftsScreen extends ConsumerWidget {
+class DraftsScreen extends ConsumerStatefulWidget {
   const DraftsScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<DraftsScreen> createState() => _DraftsScreenState();
+}
+
+class _DraftsScreenState extends ConsumerState<DraftsScreen> {
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(() {
+      if (mounted) ref.read(draftsProvider.notifier).loadDrafts();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final state = ref.watch(draftsProvider);
 
     return Scaffold(
@@ -472,7 +487,13 @@ class DraftsScreen extends ConsumerWidget {
 
         // Drafts list
         Expanded(
-          child: ListView.separated(
+          child: RefreshIndicator(
+            color: context.palette.brand,
+            onRefresh: () => ref.read(draftsProvider.notifier).loadDrafts(),
+            child: ListView.separated(
+              physics: const AlwaysScrollableScrollPhysics(
+                parent: BouncingScrollPhysics(),
+              ),
             padding: const EdgeInsets.symmetric(
               horizontal: PostgramSpacing.screenPaddingHorizontal,
               vertical: PostgramSpacing.space2,
@@ -484,9 +505,55 @@ class DraftsScreen extends ConsumerWidget {
               final draft = state.filteredDrafts[index];
               return _buildDraftCard(context, draft, state, ref);
             },
+            ),
           ),
         ),
       ],
+    );
+  }
+
+  void _showSingleDeleteConfirmation(
+    BuildContext context,
+    WidgetRef ref,
+    String draftId,
+  ) {
+    showDialog(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(
+          'Delete draft?',
+          style: PostgramTypography.heading3Style(context),
+        ),
+        content: Text(
+          'This action cannot be undone.',
+          style: PostgramTypography.bodyStyle(context),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(
+              'Cancel',
+              style: PostgramTypography.bodyStyle(
+                context,
+                color: context.palette.textPrimary,
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: () {
+              ref.read(draftsProvider.notifier).deleteDraft(draftId);
+              Navigator.of(dialogContext).pop();
+            },
+            child: Text(
+              'Delete',
+              style: PostgramTypography.bodyStyle(
+                context,
+                color: context.palette.negative,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -811,7 +878,8 @@ class DraftsScreen extends ConsumerWidget {
                   const SizedBox(width: PostgramSpacing.space3),
                   // Delete Draft
                   TextButton.icon(
-                    onPressed: () => _showDeleteConfirmation(context, ref, 1),
+                    onPressed: () =>
+                        _showSingleDeleteConfirmation(context, ref, draft.id),
                     icon: Icon(
                       Icons.delete_outline_rounded,
                       color: context.palette.negative,
@@ -936,7 +1004,8 @@ class DraftsScreen extends ConsumerWidget {
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(PostgramSpacing.space8),
-        child: Column(
+        child: SingleChildScrollView(
+          child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             // Empty state illustration
@@ -1004,6 +1073,7 @@ class DraftsScreen extends ConsumerWidget {
               ),
             ),
           ],
+        ),
         ),
       ),
     );

@@ -6,6 +6,7 @@ import 'package:postgram/core/effects/press_scale.dart';
 import 'package:postgram/core/motion/motion.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
+import 'package:postgram/features/messaging/repositories/chat_repository.dart';
 
 /// Primary navigation matching the Postgram product mockups.
 ///
@@ -35,8 +36,13 @@ class PostgramNavBar extends StatelessWidget {
     return GlassNavigationBar(
       child: SafeArea(
         top: false,
-        child: SizedBox(
-          height: 66,
+        child: ConstrainedBox(
+          // Grow with the system text scale instead of clipping the labels,
+          // while keeping the 66px target height at normal scale.
+          constraints: BoxConstraints(
+            minHeight: 66,
+            maxHeight: 66 * MediaQuery.textScalerOf(context).scale(1).clamp(1, 2),
+          ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceAround,
             children: [
@@ -79,6 +85,7 @@ class PostgramNavBar extends StatelessWidget {
                 'Messages',
                 primary,
                 muted,
+                badge: messagesBadge ?? 0,
               ),
               _profileItem(context, primary, muted),
             ],
@@ -97,6 +104,7 @@ class PostgramNavBar extends StatelessWidget {
     Color primary,
     Color muted, {
     Widget? logo,
+    int badge = 0,
   }) {
     final selected = activeIndex == index;
     final color = selected ? primary : muted;
@@ -109,26 +117,69 @@ class PostgramNavBar extends StatelessWidget {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              AnimatedContainer(
-                duration: Motion.of(context, Motion.short),
-                curve: Motion.standard,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 3,
-                ),
-                decoration: BoxDecoration(
-                  color: selected
-                      ? primary.withValues(alpha: 0.12)
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child:
-                    logo ??
-                    Icon(selected ? activeIcon : icon, size: 22, color: color),
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  AnimatedContainer(
+                    duration: Motion.of(context, Motion.short),
+                    curve: Motion.standard,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? primary.withValues(alpha: 0.12)
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child:
+                        logo ??
+                        Icon(
+                          selected ? activeIcon : icon,
+                          size: 22,
+                          color: color,
+                        ),
+                  ),
+                  if (badge > 0)
+                    Positioned(
+                      right: 4,
+                      top: -2,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 1,
+                        ),
+                        constraints: const BoxConstraints(minWidth: 17),
+                        decoration: BoxDecoration(
+                          color: Theme.of(context).colorScheme.error,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: Theme.of(context).colorScheme.surface,
+                            width: 1.5,
+                          ),
+                        ),
+                        child: Text(
+                          badge > 99 ? '99+' : '$badge',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.onError,
+                            fontSize: 9.5,
+                            height: 1.1,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
               const SizedBox(height: 3),
+              // Labels must never overflow their slot at large text scale.
               Text(
                 label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 10.5,
                   height: 1.1,
@@ -171,6 +222,9 @@ class PostgramNavBar extends StatelessWidget {
             const SizedBox(height: 2),
             Text(
               'Profile',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 10.5,
                 height: 1.1,
@@ -213,8 +267,12 @@ class PostgramNavHost extends ConsumerWidget {
     final profileRoute = uid == null || uid.isEmpty
         ? '/profile'
         : '/profile/$uid';
+    final unreadMessages = uid == null || uid.isEmpty
+        ? 0
+        : ref.watch(totalUnreadMessagesProvider);
     return PostgramNavBar(
       activeIndex: effectiveIndex,
+      messagesBadge: unreadMessages,
       onSelected: (index) {
         context.go(switch (index) {
           1 => '/reels',

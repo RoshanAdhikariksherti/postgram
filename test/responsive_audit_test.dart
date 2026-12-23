@@ -369,7 +369,12 @@ void main() {
             errors.add(details);
             // Swallow only overflow reports; everything else keeps its default
             // behaviour so genuine failures still surface.
-            if (details.exceptionAsString().contains('overflowed')) return;
+            if (details.exceptionAsString().contains('overflowed')) {
+              // Keep the diagnostic (which widget overflowed) for the report.
+              // ignore: avoid_print
+              print('OVERFLOW_DETAIL: ${details.toString()}');
+              return;
+            }
             previous?.call(details);
           };
 

@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:postgram/features/authentication/repositories/auth_repository.dart';
+import 'package:postgram/features/posts/repositories/post_repository.dart';
 import 'package:postgram/features/search/providers/search_provider.dart';
+import 'package:postgram/shared/utils/share_utils.dart';
 import 'package:go_router/go_router.dart';
-import 'package:postgram/core/design_system/components/postgram_nav_bar.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 
 // ─────────────────────────────────────────────
@@ -25,7 +27,13 @@ class _SearchResultsPostsScreenState extends ConsumerState<SearchResultsPostsScr
 
   List<Map<String, dynamic>> get _posts {
     final results = ref.watch(searchResultsProvider);
-    final posts = results?.posts ?? [];
+    final posts = List.of(results?.posts ?? []);
+    if (_selectedTab == 0) {
+      posts.sort((a, b) => (b.likesCount + b.commentsCount + b.repostsCount)
+          .compareTo(a.likesCount + a.commentsCount + a.repostsCount));
+    } else if (_selectedTab == 1) {
+      posts.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    }
     return posts.map((p) => {
       'id': p.id,
       'username': p.authorUsername,
@@ -34,9 +42,10 @@ class _SearchResultsPostsScreenState extends ConsumerState<SearchResultsPostsScr
       'time': _relTime(p.createdAt),
       'caption': p.content,
       'imageUrl': p.mediaUrls.isNotEmpty ? p.mediaUrls.first : '',
-      'likes': p.likesCount.toString(),
+      'likes': p.likesCount,
       'comments': p.commentsCount.toString(),
       'reposts': p.repostsCount.toString(),
+      'likedByUids': p.likedByUids,
     }).toList();
   }
 
@@ -54,7 +63,26 @@ class _SearchResultsPostsScreenState extends ConsumerState<SearchResultsPostsScr
     context.push('/post/$postId');
   }
 
-  final Set<int> _liked = {};
+  final Map<String, bool> _likedOverrides = {};
+
+  Future<void> _toggleLike(String postId, bool currentlyLiked) async {
+    final uid = ref.read(authRepositoryProvider).currentUser?.uid;
+    if (uid == null) {
+      context.go('/login');
+      return;
+    }
+    setState(() => _likedOverrides[postId] = !currentlyLiked);
+    try {
+      await ref.read(postRepositoryProvider).toggleLike(
+            postId: postId,
+            userId: uid,
+          );
+    } catch (_) {
+      if (mounted) {
+        setState(() => _likedOverrides[postId] = currentlyLiked);
+      }
+    }
+  }
   final TextEditingController _commentController = TextEditingController();
 
   @override
@@ -107,16 +135,19 @@ class _SearchResultsPostsScreenState extends ConsumerState<SearchResultsPostsScr
               ),
             ),
             actions: [
-              Container(
-                margin: const EdgeInsets.only(right: 12, top: 10, bottom: 10),
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(color: const Color(0xFFE0DAF0)),
-                  color: context.palette.surface,
+              GestureDetector(
+                onTap: () => context.go('/search'),
+                child: Container(
+                  margin: const EdgeInsets.only(right: 12, top: 10, bottom: 10),
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(color: const Color(0xFFE0DAF0)),
+                    color: context.palette.surface,
+                  ),
+                  child: const Icon(Icons.tune, color: primaryViolet, size: 18),
                 ),
-                child: const Icon(Icons.tune, color: primaryViolet, size: 18),
               ),
             ],
             bottom: PreferredSize(
@@ -164,7 +195,14 @@ class _SearchResultsPostsScreenState extends ConsumerState<SearchResultsPostsScr
             delegate: SliverChildBuilderDelegate(
               (context, index) {
                 final post = _posts[index];
-                final isLiked = _liked.contains(index);
+                final postId = post['id'] as String;
+                final uid = ref.read(authRepositoryProvider).currentUser?.uid;
+                final likedByUids = post['likedByUids'] as List<String>;
+                final serverLiked = uid != null && likedByUids.contains(uid);
+                final isLiked = _likedOverrides[postId] ?? serverLiked;
+                final baseLikes = post['likes'] as int;
+                final displayLikes = baseLikes +
+                    (isLiked == serverLiked ? 0 : (isLiked ? 1 : -1));
 
                 return Container(
                   margin: const EdgeInsets.only(bottom: 8),
@@ -236,7 +274,10 @@ class _SearchResultsPostsScreenState extends ConsumerState<SearchResultsPostsScr
                                 ],
                               ),
                             ),
-                            Icon(Icons.more_horiz, color: context.palette.textSecondary),
+                            GestureDetector(
+                              onTap: () => copyShareLink(context, '/post/$postId'),
+                              child: Icon(Icons.more_horiz, color: context.palette.textSecondary),
+                            ),
                           ],
                         ),
                       ),
@@ -282,14 +323,8 @@ class _SearchResultsPostsScreenState extends ConsumerState<SearchResultsPostsScr
                                   ? Icons.favorite
                                   : Icons.favorite_border,
                               color: isLiked ? Colors.red : context.palette.textSecondary,
-                              label: '${post['likes']}',
-                              onTap: () => setState(() {
-                                if (isLiked) {
-                                  _liked.remove(index);
-                                } else {
-                                  _liked.add(index);
-                                }
-                              }),
+                              label: '${displayLikes < 0 ? 0 : displayLikes}',
+                              onTap: () => _toggleLike(postId, isLiked),
                             ),
                             const SizedBox(width: 16),
                             _engagementBtn(
@@ -317,8 +352,10 @@ class _SearchResultsPostsScreenState extends ConsumerState<SearchResultsPostsScr
                       ),
 
                       // Comment input bar
-                      Container(
-                        margin: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+                      GestureDetector(
+                        onTap: () => _openPost(postId),
+                        child: Container(
+                          margin: const EdgeInsets.fromLTRB(12, 4, 12, 12),
                         height: 38,
                         decoration: BoxDecoration(
                           color: context.palette.background,
@@ -348,6 +385,7 @@ class _SearchResultsPostsScreenState extends ConsumerState<SearchResultsPostsScr
                             const SizedBox(width: 10),
                           ],
                         ),
+                        ),
                       ),
                     ],
                   ),
@@ -359,7 +397,6 @@ class _SearchResultsPostsScreenState extends ConsumerState<SearchResultsPostsScr
           const SliverToBoxAdapter(child: SizedBox(height: 20)),
         ],
       ),
-      bottomNavigationBar: const PostgramNavHost(activeIndex: 1),
     );
   }
 

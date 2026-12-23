@@ -22,6 +22,7 @@ class MessageModel {
   final List<String> readByUids;
   final bool isEdited;
   final bool isDeleted;
+  final bool isPinned;
   final DateTime? expiresAt;
   final String? voiceNoteId;
   final int? voiceNoteDurationSeconds;
@@ -51,6 +52,7 @@ class MessageModel {
     this.readByUids = const [],
     this.isEdited = false,
     this.isDeleted = false,
+    this.isPinned = false,
     this.expiresAt,
     this.voiceNoteId,
     this.voiceNoteDurationSeconds,
@@ -82,6 +84,7 @@ class MessageModel {
       'readByUids': readByUids,
       'isEdited': isEdited,
       'isDeleted': isDeleted,
+      if (isPinned) 'isPinned': true,
       if (expiresAt != null) 'expiresAt': expiresAt!.toIso8601String(),
       if (voiceNoteId != null) 'voiceNoteId': voiceNoteId,
       if (voiceNoteDurationSeconds != null)
@@ -118,6 +121,7 @@ class MessageModel {
       readByUids: List<String>.from(map['readByUids'] ?? []),
       isEdited: map['isEdited'] ?? false,
       isDeleted: map['isDeleted'] ?? false,
+      isPinned: map['isPinned'] ?? false,
       expiresAt: _readDate(map['expiresAt']),
       voiceNoteId: map['voiceNoteId'] as String?,
       voiceNoteDurationSeconds:
@@ -153,6 +157,7 @@ class MessageModel {
       readByUids: readByUids,
       isEdited: isEdited,
       isDeleted: isDeleted,
+      isPinned: isPinned,
       expiresAt: expiresAt,
       voiceNoteId: voiceNoteId,
       voiceNoteDurationSeconds: voiceNoteDurationSeconds,

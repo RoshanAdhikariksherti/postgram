@@ -185,9 +185,8 @@ class _ReelCommentsSheetState extends ConsumerState<ReelCommentsSheet> {
   }
 
   Future<void> _openProfile(String uid) async {
-    final username = _profiles[uid]?.username.trim() ?? '';
-    if (username.isEmpty) return;
-    final route = '/profile/${Uri.encodeComponent(username)}';
+    if (uid.trim().isEmpty) return;
+    final route = '/profile/${Uri.encodeComponent(uid.trim())}';
     final navigate = widget.onNavigate;
     if (navigate != null) {
       await navigate(route);
@@ -202,6 +201,37 @@ class _ReelCommentsSheetState extends ConsumerState<ReelCommentsSheet> {
       _replyToUsername = _usernameFor(comment.userId);
     });
     _focusNode.requestFocus();
+  }
+
+  /// Opens the reel camera in video-reply mode: the reel plays side-by-side
+  /// with a sticker of the comment, and the published reel links back here.
+  Future<void> _startVideoReply(ReelCommentModel comment) async {
+    if (_myUid.isEmpty) {
+      _toast('Sign in to reply with a video.');
+      return;
+    }
+    try {
+      final reel = await ref
+          .read(reelRepositoryProvider)
+          .getReel(widget.reelId);
+      if (reel == null || reel.videoUrl.trim().isEmpty) {
+        _toast('This reel is no longer available.');
+        return;
+      }
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      await context.push(
+        '/reels/camera',
+        extra: {
+          'duetOfReelId': reel.id,
+          'duetVideoUrl': reel.videoUrl,
+          'replyToCommentId': comment.id,
+          'replyCommentText': comment.text,
+        },
+      );
+    } catch (_) {
+      _toast('Could not open the video reply camera.');
+    }
   }
 
   Future<void> _toggleCommentLike(ReelCommentModel comment) async {
@@ -632,6 +662,47 @@ class _ReelCommentsSheetState extends ConsumerState<ReelCommentsSheet> {
                         ),
                       ),
                     ),
+                    const SizedBox(width: 16),
+                    if (comment.videoReplyReelId != null)
+                      GestureDetector(
+                        onTap: () {
+                          final route =
+                              '/reels/${comment.videoReplyReelId}';
+                          if (widget.onNavigate != null) {
+                            widget.onNavigate!(route);
+                          } else {
+                            context.push(route);
+                          }
+                        },
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.videocam_rounded,
+                              size: 13,
+                              color: palette.brand,
+                            ),
+                            const SizedBox(width: 3),
+                            Text(
+                              'Video reply',
+                              style: TextStyle(
+                                color: palette.brand,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    else
+                      GestureDetector(
+                        onTap: () => _startVideoReply(comment),
+                        child: Icon(
+                          Icons.videocam_outlined,
+                          size: 14,
+                          color: palette.textMuted,
+                        ),
+                      ),
                   ],
                 ),
                 if (replies.isNotEmpty) ...[

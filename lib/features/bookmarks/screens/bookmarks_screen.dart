@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:postgram/core/design_system/components/postgram_nav_bar.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 import 'package:postgram/features/bookmarks/repositories/bookmark_repository.dart';
 import 'package:postgram/features/collections/repositories/collections_repository.dart';
+import 'package:postgram/features/reels/models/reel_model.dart';
+import 'package:postgram/features/reels/providers/reel_providers.dart';
+import 'package:postgram/features/reels/repositories/reel_repository.dart';
 import 'package:postgram/shared/models/post_model.dart';
 import 'package:postgram/shared/utils/share_utils.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
@@ -50,32 +52,36 @@ class _BookmarksScreenState extends ConsumerState<BookmarksScreen> {
     super.dispose();
   }
 
-  List<BookmarkEntry> _filter(List<BookmarkEntry> entries) {
-    var list = entries;
+  List<_SavedItem> _filter(List<_SavedItem> items) {
+    var list = items;
     switch (_tabs[_selectedTabIndex]) {
-      case 'Reels':
-        list = list.where((entry) => entry.post?.videoUrl != null).toList();
-        break;
       case 'Posts':
-        list = list
-            .where(
-              (entry) =>
-                  entry.post?.videoUrl == null &&
-                  (entry.post?.mediaUrls.isEmpty ?? true),
-            )
-            .toList();
+        list = list.where((item) => !item.isReel).toList();
+        break;
+      case 'Reels':
+        list = list.where((item) => item.isReel).toList();
         break;
       case 'Articles':
         list = list
-            .where((entry) => (entry.post?.content.length ?? 0) > 180)
+            .where(
+              (item) =>
+                  !item.isReel && (item.entry?.post?.content.length ?? 0) > 180,
+            )
             .toList();
         break;
       default:
         break;
     }
     if (_query.isNotEmpty) {
-      list = list.where((entry) {
-        final post = entry.post;
+      list = list.where((item) {
+        if (item.isReel) {
+          final reel = item.reel!;
+          return reel.caption.toLowerCase().contains(_query) ||
+              reel.title.toLowerCase().contains(_query) ||
+              (reel.creator?.username.toLowerCase().contains(_query) ?? false) ||
+              reel.hashtags.any((tag) => tag.contains(_query));
+        }
+        final post = item.entry?.post;
         if (post == null) return false;
         return post.content.toLowerCase().contains(_query) ||
             post.authorUsername.toLowerCase().contains(_query) ||
@@ -116,6 +122,7 @@ class _BookmarksScreenState extends ConsumerState<BookmarksScreen> {
         ? const AsyncValue<List<BookmarkEntry>>.data([])
         : ref.watch(_bookmarksProvider(uid));
     final collectionsAsync = ref.watch(collectionsStreamProvider);
+    final reelsAsync = ref.watch(savedReelsStreamProvider);
 
     return Scaffold(
       backgroundColor: bgDark,
@@ -127,23 +134,15 @@ class _BookmarksScreenState extends ConsumerState<BookmarksScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               child: Row(
                 children: [
-                  Text(
-                    'Postgram',
-                    style: TextStyle(
-                      color: context.palette.textPrimary,
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  Icon(Icons.verified, color: purpleAccent, size: 16),
-                  const SizedBox(width: 14),
-                  Text(
-                    'Bookmarks',
-                    style: TextStyle(
-                      color: context.palette.textPrimary,
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
+                  Flexible(
+                    child: Text(
+                      'Bookmarks',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: context.palette.textPrimary,
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
                   const Spacer(),
@@ -206,6 +205,8 @@ class _BookmarksScreenState extends ConsumerState<BookmarksScreen> {
                         decoration: InputDecoration(
                           hintText: _tabs[_selectedTabIndex] == 'Collections'
                               ? 'Search collections'
+                              : _tabs[_selectedTabIndex] == 'Reels'
+                              ? 'Search saved reels'
                               : 'Search saved posts',
                           hintStyle: TextStyle(
                             color: context.palette.textSecondary,
@@ -342,8 +343,18 @@ class _BookmarksScreenState extends ConsumerState<BookmarksScreen> {
                     );
                   }
 
-                  final available = entries.where((e) => e.isAvailable).length;
-                  final list = _filter(entries);
+                  final savedReels =
+                      reelsAsync.valueOrNull ?? const <SavedReel>[];
+                  final items = <_SavedItem>[
+                    for (final entry in entries) _SavedItem.post(entry),
+                    for (final saved in savedReels)
+                      _SavedItem.reel(saved.reel, saved.savedAt),
+                  ];
+                  final availablePosts = entries
+                      .where((e) => e.isAvailable)
+                      .length;
+                  final totalSaved = availablePosts + savedReels.length;
+                  final list = _filter(items);
                   if (list.isEmpty) {
                     return _BookmarksEmpty(
                       hasQuery: _query.isNotEmpty,
@@ -358,6 +369,7 @@ class _BookmarksScreenState extends ConsumerState<BookmarksScreen> {
                         ref.invalidate(_bookmarksProvider(uid));
                         await ref.read(_bookmarksProvider(uid).future);
                       }
+                      ref.invalidate(savedReelsStreamProvider);
                     },
                     child: ListView.separated(
                       physics: const AlwaysScrollableScrollPhysics(
@@ -374,7 +386,8 @@ class _BookmarksScreenState extends ConsumerState<BookmarksScreen> {
                           return Padding(
                             padding: const EdgeInsets.only(bottom: 4),
                             child: Text(
-                              '$available saved post${available == 1 ? '' : 's'}',
+                              '$totalSaved saved • $availablePosts posts • '
+                              '${savedReels.length} reels',
                               style: TextStyle(
                                 color: context.palette.textSecondary,
                                 fontSize: 12,
@@ -382,7 +395,18 @@ class _BookmarksScreenState extends ConsumerState<BookmarksScreen> {
                             ),
                           );
                         }
-                        final entry = list[index - 1];
+                        final item = list[index - 1];
+                        if (item.isReel) {
+                          return _ReelBookmarkCard(
+                            reel: item.reel!,
+                            savedAt: item.savedAt,
+                            timeAgo: _timeAgo,
+                            formatCount: _fmt,
+                            onOpen: () => context.push('/reels/${item.reel!.id}'),
+                            onUnsave: () => _unsaveReel(item.reel!),
+                          );
+                        }
+                        final entry = item.entry!;
                         final post = entry.post;
                         if (post == null) {
                           return _RemovedPostTile(
@@ -411,7 +435,6 @@ class _BookmarksScreenState extends ConsumerState<BookmarksScreen> {
           ],
         ),
       ),
-      bottomNavigationBar: const PostgramNavHost(activeIndex: 4),
     );
   }
 
@@ -431,6 +454,35 @@ class _BookmarksScreenState extends ConsumerState<BookmarksScreen> {
             action: SnackBarAction(
               label: 'Undo',
               onPressed: () => repository.savePost(uid, postId),
+            ),
+          ),
+        );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not remove. Try again.')),
+      );
+    }
+  }
+
+  /// Removes a saved reel (toggles `reel_saves` off) and offers an undo.
+  Future<void> _unsaveReel(ReelModel reel) async {
+    final repository = ref.read(reelRepositoryProvider);
+    try {
+      await repository.saveReel(reel.id);
+      ref.invalidate(savedReelsStreamProvider);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: const Text('Removed from saved'),
+            action: SnackBarAction(
+              label: 'Undo',
+              onPressed: () async {
+                await repository.saveReel(reel.id);
+                ref.invalidate(savedReelsStreamProvider);
+              },
             ),
           ),
         );
@@ -881,6 +933,276 @@ final _bookmarksProvider = StreamProvider.autoDispose
       return ref.watch(bookmarkRepositoryProvider).streamBookmarkEntries(uid);
     });
 
+/// A unified saved item — either a saved post ([entry]) or a saved reel
+/// ([reel]) — so both stream together in the bookmarks tabs.
+class _SavedItem {
+  _SavedItem.post(BookmarkEntry entry)
+    : entry = entry,
+      reel = null,
+      savedAt = entry.savedAt;
+
+  _SavedItem.reel(ReelModel reel, this.savedAt)
+    : entry = null,
+      reel = reel;
+
+  final BookmarkEntry? entry;
+  final ReelModel? reel;
+  final DateTime savedAt;
+
+  bool get isReel => reel != null;
+}
+
+/// A single saved reel rendered as a list card, matching the post card style.
+class _ReelBookmarkCard extends StatelessWidget {
+  const _ReelBookmarkCard({
+    required this.reel,
+    required this.savedAt,
+    required this.timeAgo,
+    required this.formatCount,
+    required this.onOpen,
+    required this.onUnsave,
+  });
+
+  final ReelModel reel;
+  final DateTime savedAt;
+  final String Function(DateTime) timeAgo;
+  final String Function(int) formatCount;
+  final VoidCallback onOpen;
+  final VoidCallback onUnsave;
+
+  @override
+  Widget build(BuildContext context) {
+    final creator = reel.creator;
+    final authorName = (creator?.displayName?.trim().isNotEmpty ?? false)
+        ? creator!.displayName!.trim()
+        : (creator?.username ?? 'Reel');
+    final thumb = reel.coverImageUrl ?? reel.thumbnailUrl;
+    return GestureDetector(
+      onTap: onOpen,
+      onLongPress: () => _showActions(context),
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: context.palette.card,
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                CircleAvatar(
+                  radius: 16,
+                  backgroundImage: creator?.profileImageUrl != null
+                      ? NetworkImage(creator!.profileImageUrl!)
+                      : null,
+                  child: creator?.profileImageUrl == null
+                      ? const Icon(Icons.person, size: 16)
+                      : null,
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  authorName,
+                  style: TextStyle(
+                    color: context.palette.textPrimary,
+                    fontSize: 14,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  '• ${timeAgo(reel.createdAt)}',
+                  style: TextStyle(
+                    color: context.palette.textSecondary,
+                    fontSize: 12,
+                  ),
+                ),
+                const Spacer(),
+                GestureDetector(
+                  onTap: onUnsave,
+                  child: const Icon(
+                    Icons.bookmark,
+                    color: Color(0xFFFFC107),
+                    size: 20,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (reel.title.trim().isNotEmpty || reel.caption.trim().isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  reel.title.trim().isNotEmpty ? reel.title : reel.caption,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: context.palette.textPrimary,
+                    fontSize: 13,
+                    height: 1.35,
+                  ),
+                ),
+              ),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: SizedBox(
+                height: 150,
+                width: double.infinity,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (thumb != null && thumb.isNotEmpty)
+                      Image.network(
+                        thumb,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) => _thumbFallback(context),
+                      )
+                    else
+                      _thumbFallback(context),
+                    Center(
+                      child: Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.5),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.play_arrow_rounded,
+                          color: Colors.white,
+                          size: 26,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Icon(Icons.play_circle_outline, color: context.palette.link, size: 16),
+                const SizedBox(width: 4),
+                Text(
+                  formatCount(reel.views),
+                  style: TextStyle(
+                    color: context.palette.textSecondary,
+                    fontSize: 11,
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Icon(Icons.favorite, color: context.palette.link, size: 16),
+                const SizedBox(width: 4),
+                Text(
+                  formatCount(reel.likes),
+                  style: TextStyle(
+                    color: context.palette.textSecondary,
+                    fontSize: 11,
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Icon(
+                  Icons.chat_bubble_outline,
+                  color: context.palette.textSecondary,
+                  size: 16,
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  formatCount(reel.comments),
+                  style: TextStyle(
+                    color: context.palette.textSecondary,
+                    fontSize: 11,
+                  ),
+                ),
+                const Spacer(),
+                GestureDetector(
+                  onTap: onUnsave,
+                  child: Icon(
+                    Icons.bookmark,
+                    color: context.palette.link,
+                    size: 20,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Icon(
+                  Icons.bookmark_border,
+                  color: context.palette.textSecondary,
+                  size: 14,
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  'Saved ${timeAgo(savedAt)}',
+                  style: TextStyle(
+                    color: context.palette.textMuted,
+                    fontSize: 11,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _thumbFallback(BuildContext context) => ColoredBox(
+    color: context.palette.border,
+    child: Icon(
+      Icons.videocam,
+      color: context.palette.textMuted,
+      size: 40,
+    ),
+  );
+
+  void _showActions(BuildContext context) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: context.palette.card,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(
+                Icons.open_in_new_rounded,
+                color: context.palette.link,
+              ),
+              title: Text(
+                'Open reel',
+                style: TextStyle(color: context.palette.textPrimary),
+              ),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                onOpen();
+              },
+            ),
+            ListTile(
+              leading: Icon(
+                Icons.bookmark_remove_outlined,
+                color: context.palette.negative,
+              ),
+              title: Text(
+                'Remove from saved',
+                style: TextStyle(color: context.palette.negative),
+              ),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                onUnsave();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _CollectionBookmarkTile extends StatelessWidget {
   const _CollectionBookmarkTile({
     required this.collection,
@@ -1032,7 +1354,8 @@ class _BookmarksEmpty extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Center(
-      child: Column(
+      child: SingleChildScrollView(
+        child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(
@@ -1067,6 +1390,7 @@ class _BookmarksEmpty extends StatelessWidget {
             child: const Text('Explore posts'),
           ),
         ],
+      ),
       ),
     );
   }

@@ -1,0 +1,43 @@
+# Example coturn configuration for Postgram WebRTC NAT traversal.
+# Deploy behind a public IP with a valid TLS certificate for TURNS (port 5349).
+# NEVER commit real secrets or TLS private keys.
+
+listening-port=3478
+tls-listening-port=5349
+listening-ip=0.0.0.0
+
+# Set to the server's public IPv4 address (and external-ip=PUB_IP/PRIV_IP on cloud NAT)
+external-ip=REPLACE_WITH_PUBLIC_IP
+realm=coturn.postgram.app
+server-name=coturn.postgram.app
+
+# Short-lived HMAC-SHA1 credentials (RFC 5766 REST API)
+use-auth-secret
+static-auth-secret=REPLACE_WITH_LONG_RANDOM_SECRET_MATCHING_TURN_SECRET
+
+# Relay port range (open UDP in firewall/security group)
+min-port=49152
+max-port=65535
+
+# TLS certificate for TURNS over TCP (443/5349)
+cert=/etc/letsencrypt/live/coturn.postgram.app/fullchain.pem
+pkey=/etc/letsencrypt/live/coturn.postgram.app/privkey.pem
+no-tlsv1
+no-tlsv1_1
+
+# Security & anti-abuse hardening
+fingerprint
+lt-cred-mech
+no-multicast-peers
+no-cli
+stale-nonce=600
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255
+user-quota=12
+total-quota=1200
+max-bps=2000000
+
+# Logging (do not log credentials)
+syslog

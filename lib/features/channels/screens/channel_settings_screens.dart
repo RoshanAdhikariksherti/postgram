@@ -1,7 +1,16 @@
+import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
+import 'package:postgram/core/widgets/media_size_guard.dart';
 import 'package:postgram/core/widgets/postgram_ui_kit.dart';
+import 'package:postgram/features/authentication/repositories/auth_repository.dart';
+import 'package:postgram/features/channels/models/channel_models.dart';
+import 'package:postgram/features/channels/repositories/channel_management.dart';
 import 'package:postgram/features/channels/repositories/channel_repository.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 import 'package:postgram/shared/models/channel_model.dart';
@@ -23,7 +32,7 @@ class ChannelSettingsHubScreen extends ConsumerWidget {
 
   final String? channelId;
 
-  String get _id => channelId ?? 'wandermore';
+  String get _id => channelId ?? '';
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -64,8 +73,6 @@ class ChannelSettingsHubScreen extends ConsumerWidget {
                                     fontSize: 14.5,
                                     fontWeight: FontWeight.w800)),
                           ),
-                          const SizedBox(width: 4),
-                          if (channel != null) const VerifiedSeal(size: 14),
                         ],
                       ),
                       Text(
@@ -215,8 +222,8 @@ class ChannelSettingsHubScreen extends ConsumerWidget {
       NavRow(
         icon: Icons.download_rounded,
         title: 'Data & Export',
-        subtitle: 'Download your channel data or export content.',
-        onTap: () => _snack(context, 'Preparing your channel data export…'),
+        subtitle: 'Copy your channel metadata and posts as JSON.',
+        onTap: () => _exportData(context, ref),
       ),
       const SizedBox(height: 8),
       NavRow(
@@ -224,7 +231,7 @@ class ChannelSettingsHubScreen extends ConsumerWidget {
         iconColor: context.palette.negative,
         title: 'Delete Channel',
         subtitle: 'Permanently delete this channel and all its content.',
-        onTap: () => _confirmDelete(context),
+        onTap: () => _confirmDelete(context, ref),
       ),
       const SizedBox(height: 8),
       NavRow(
@@ -236,13 +243,58 @@ class ChannelSettingsHubScreen extends ConsumerWidget {
     ]);
   }
 
-  void _confirmDelete(BuildContext context) {
+  Future<void> _exportData(BuildContext context, WidgetRef ref) async {
+    if (_id.isEmpty) return;
+    try {
+      final repo = ref.read(channelRepositoryProvider);
+      final channel = await repo.getChannel(_id);
+      if (channel == null) {
+        if (context.mounted) _snack(context, 'Channel not found');
+        return;
+      }
+      final posts = await repo.management.streamRecentPosts(_id, limit: 50).first;
+      final payload = const JsonEncoder.withIndent('  ').convert({
+        'channel': channel.toMap(),
+        'exportedPostsCount': posts.length,
+        'posts': [
+          for (final p in posts)
+            {
+              'id': p.id,
+              'content': p.content,
+              'mediaUrl': p.mediaUrl,
+              'viewsCount': p.viewsCount,
+              'likesCount': p.likesCount,
+              'commentsCount': p.commentsCount,
+              'isPinned': p.isPinned,
+              'createdAt': p.createdAt?.toIso8601String(),
+            },
+        ],
+      });
+      await Clipboard.setData(ClipboardData(text: payload));
+      if (context.mounted) {
+        _snack(context, 'Copied channel JSON (${posts.length} posts) to clipboard');
+      }
+    } catch (e) {
+      if (context.mounted) _snack(context, 'Export failed: $e');
+    }
+  }
+
+  Future<void> _confirmDelete(BuildContext context, WidgetRef ref) async {
+    if (_id.isEmpty) return;
+    final repo = ref.read(channelRepositoryProvider);
+    final uid = ref.read(authRepositoryProvider).currentUser?.uid;
+    final channel = await repo.getChannel(_id);
+    if (!context.mounted) return;
+    if (channel == null || uid == null || channel.ownerUid != uid) {
+      _snack(context, 'Only the channel owner can delete this channel');
+      return;
+    }
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: context.palette.surface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: Text('Delete this channel?',
+        title: Text('Delete ${channel.name}?',
             style: TextStyle(
                 color: Theme.of(context).colorScheme.onSurface,
                 fontWeight: FontWeight.w800)),
@@ -261,9 +313,16 @@ class ChannelSettingsHubScreen extends ConsumerWidget {
                     color: Theme.of(context).colorScheme.onSurfaceVariant)),
           ),
           TextButton(
-            onPressed: () {
+            onPressed: () async {
               Navigator.of(ctx).pop();
-              _snack(context, 'Channel deletion requires owner verification');
+              try {
+                await repo.deleteChannel(_id);
+                if (!context.mounted) return;
+                _snack(context, 'Channel deleted');
+                context.go('/channels');
+              } catch (e) {
+                if (context.mounted) _snack(context, 'Could not delete channel: $e');
+              }
             },
             child: Text('Delete Channel',
                 style: TextStyle(color: context.palette.negative, fontWeight: FontWeight.w700)),
@@ -296,6 +355,8 @@ class _EditChannelInformationScreenState
   bool _saving = false;
   String _visibility = 'Public';
   String _category = 'Travel';
+  String? _photoUrl;
+  File? _pickedCover;
 
   @override
   void initState() {
@@ -323,6 +384,7 @@ class _EditChannelInformationScreenState
         _websiteController.text = channel.website ?? '';
         _category = normalizeChannelCategory(channel.category);
         _visibility = channel.isPrivate ? 'Private' : 'Public';
+        _photoUrl = channel.photoUrl;
       }
     } catch (_) {
       if (mounted) _snack(context, 'Could not load channel details');
@@ -355,6 +417,12 @@ class _EditChannelInformationScreenState
       if (!available) {
         if (mounted) _snack(context, 'That channel username is already taken');
         return;
+      }
+      if (_pickedCover != null) {
+        await repository.updateChannelPhoto(
+          channelId: widget.channelId,
+          photo: _pickedCover!,
+        );
       }
       await repository.updateChannelDetails(
         channelId: widget.channelId,
@@ -398,16 +466,45 @@ class _EditChannelInformationScreenState
               width: double.infinity,
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(12),
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [context.palette.brand, context.palette.link],
-                ),
+                image: _pickedCover != null
+                    ? DecorationImage(
+                        image: FileImage(_pickedCover!),
+                        fit: BoxFit.cover,
+                      )
+                    : ((_photoUrl ?? '').isNotEmpty
+                        ? DecorationImage(
+                            image: NetworkImage(_photoUrl!),
+                            fit: BoxFit.cover,
+                          )
+                        : null),
+                gradient: (_pickedCover == null && (_photoUrl ?? '').isEmpty)
+                    ? LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [context.palette.brand, context.palette.link],
+                      )
+                    : null,
               ),
               child: Center(
                 child: TextButton.icon(
-                  onPressed: () => _snack(
-                      context, 'Channel cover editing is not available yet'),
+                  onPressed: _saving
+                      ? null
+                      : () async {
+                          final picked = await ImagePicker()
+                              .pickImage(source: ImageSource.gallery);
+                          if (picked != null && mounted) {
+                            if (rejectOversizedMedia(
+                              context,
+                              picked,
+                              maxBytes:
+                                  MediaSizeLimits.avatarMaxImageBytes,
+                              mediaLabel: 'cover photo',
+                            )) {
+                              return;
+                            }
+                            setState(() => _pickedCover = File(picked.path));
+                          }
+                        },
                   style: TextButton.styleFrom(
                       foregroundColor: context.palette.onMedia,
                       backgroundColor: context.palette.scrim),
@@ -695,562 +792,766 @@ class _FieldCard extends StatelessWidget {
   }
 }
 
-/// Channel Notification Settings — per-event mute + frequency controls.
-class ChannelNotificationSettingsScreen extends StatefulWidget {
-  const ChannelNotificationSettingsScreen({super.key});
+/// Channel Notification Settings — persisted per-member notification level.
+class ChannelNotificationSettingsScreen extends ConsumerStatefulWidget {
+  const ChannelNotificationSettingsScreen({super.key, this.channelId = ''});
+
+  final String channelId;
 
   @override
-  State<ChannelNotificationSettingsScreen> createState() =>
+  ConsumerState<ChannelNotificationSettingsScreen> createState() =>
       _ChannelNotificationSettingsScreenState();
 }
 
 class _ChannelNotificationSettingsScreenState
-    extends State<ChannelNotificationSettingsScreen> {
-  final Map<String, bool> _muted = {
-    'All Posts': false,
-    'Important Announcements': false,
-    'Mentions': false,
-    'Replies': false,
-    'Live Events': false,
-    'New Media': false,
-  };
+    extends ConsumerState<ChannelNotificationSettingsScreen> {
+  bool _saving = false;
 
-  static const _events = [
-    ('All Posts', 'Get notified about all new posts from this channel.'),
+  static const _levelDetails = <(ChannelNotificationLevel, String, IconData)>[
     (
-      'Important Announcements',
-      'Get notified about important updates and key announcements from this channel.'
-    ),
-    ('Mentions', 'Get notified when someone mentions you in this channel.'),
-    ('Replies', 'Get notified about replies to your messages in this channel.'),
-    (
-      'Live Events',
-      'Get notified when this channel goes live or starts a live event.'
+      ChannelNotificationLevel.all,
+      'Get notified about every new post and announcement.',
+      Icons.notifications_active_rounded,
     ),
     (
-      'New Media',
-      'Get notified when new photos, videos or files are posted in this channel.'
+      ChannelNotificationLevel.important,
+      'Only receive pinned posts and key announcements.',
+      Icons.campaign_rounded,
+    ),
+    (
+      ChannelNotificationLevel.mentions,
+      'Only get notified when someone mentions you.',
+      Icons.alternate_email_rounded,
+    ),
+    (
+      ChannelNotificationLevel.none,
+      'Silence all notifications from this channel.',
+      Icons.notifications_off_rounded,
     ),
   ];
 
+  Future<void> _setLevel(ChannelNotificationLevel level) async {
+    final uid = ref.read(authRepositoryProvider).currentUser?.uid;
+    if (uid == null || widget.channelId.isEmpty || _saving) return;
+    setState(() => _saving = true);
+    try {
+      await ref
+          .read(channelRepositoryProvider)
+          .management
+          .updateNotificationLevel(
+            channelId: widget.channelId,
+            uid: uid,
+            level: level,
+          );
+      if (mounted) _snack(context, 'Notifications set to ${level.label}');
+    } catch (e) {
+      if (mounted) _snack(context, 'Could not update notifications: $e');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Pk.page(context: context, title: 'Channel Notifications', children: [
-      PkCard(
-        child: Row(
-          children: [
-            Container(
-              width: 42,
-              height: 42,
-              decoration: const BoxDecoration(
-                  shape: BoxShape.circle, gradient: Pk.brandGradient),
-              child: const Center(
-                  child: Icon(Icons.landscape_rounded,
-                      color: Colors.white, size: 21)),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+    final repo = ref.watch(channelRepositoryProvider);
+    final uid = ref.watch(authStateProvider).valueOrNull?.uid ?? '';
+
+    return StreamBuilder<ChannelModel?>(
+      stream: repo.streamChannel(widget.channelId),
+      builder: (context, chSnap) {
+        final channel = chSnap.data;
+        return StreamBuilder<ChannelMember?>(
+          stream: uid.isEmpty
+              ? Stream.value(null)
+              : repo.management.streamMember(widget.channelId, uid),
+          builder: (context, memSnap) {
+            final currentLevel =
+                memSnap.data?.notifications ?? ChannelNotificationLevel.all;
+            return Pk.page(
+              context: context,
+              title: 'Channel Notifications',
+              children: [
+                PkCard(
+                  child: Row(
                     children: [
-                      Flexible(
-                        child: Text('Tech Horizons',
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
+                      CircleAvatar(
+                        radius: 21,
+                        backgroundColor: context.palette.brandSoft,
+                        backgroundImage: (channel?.photoUrl ?? '').isNotEmpty
+                            ? NetworkImage(channel!.photoUrl!)
+                            : null,
+                        child: (channel?.photoUrl ?? '').isEmpty
+                            ? Icon(Icons.campaign_rounded,
+                                color: context.palette.brand, size: 21)
+                            : null,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              channel?.name ?? 'Channel',
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
                                 color: Theme.of(context).colorScheme.onSurface,
                                 fontSize: 14,
-                                fontWeight: FontWeight.w800)),
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            Text(
+                              channel == null
+                                  ? 'Loading…'
+                                  : '@${channel.channelUsername} · ${channel.subscribersCount} subscribers',
+                              style: TextStyle(
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                      const SizedBox(width: 4),
-                      const VerifiedSeal(size: 13),
                     ],
                   ),
-                  Text('1.2M members',
-                      style: TextStyle(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                          fontSize: 10.5)),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-      const SizedBox(height: 8),
-      const InfoNote(
-        text:
-            'Choose what you want to be notified about and how often you want to receive updates from this channel.',
-        icon: Icons.notifications_active_rounded,
-      ),
-      const SectionLabel('Notifications'),
-      ..._events.map((e) => Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: PkCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(e.$1,
-                      style: TextStyle(
-                          color: Theme.of(context).colorScheme.onSurface,
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w700)),
-                  const SizedBox(height: 3),
-                  Text(e.$2,
-                      style: TextStyle(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                          fontSize: 11,
-                          height: 1.4)),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      GestureDetector(
-                        onTap: () => setState(
-                            () => _muted[e.$1] = !(_muted[e.$1] ?? false)),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: (_muted[e.$1] ?? false)
-                                ? context.palette.negative.withValues(alpha: 0.1)
+                ),
+                const SizedBox(height: 8),
+                const InfoNote(
+                  text:
+                      'Choose how often you want to receive updates from this channel.',
+                  icon: Icons.notifications_active_rounded,
+                ),
+                const SectionLabel('Notification Level'),
+                for (final (level, desc, icon) in _levelDetails) ...[
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: PkCard(
+                      onTap: _saving ? null : () => _setLevel(level),
+                      child: Row(
+                        children: [
+                          Icon(
+                            icon,
+                            color: currentLevel == level
+                                ? context.palette.brand
                                 : Theme.of(context)
                                     .colorScheme
-                                    .primaryContainer,
-                            borderRadius: BorderRadius.circular(999),
+                                    .onSurfaceVariant,
+                            size: 22,
                           ),
-                          child: Text(
-                            (_muted[e.$1] ?? false) ? 'Muted' : 'Mute for',
-                            style: TextStyle(
-                                color: (_muted[e.$1] ?? false)
-                                    ? context.palette.negative
-                                    : context.palette.brand,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text((_muted[e.$1] ?? false) ? 'Muted' : 'Not muted',
-                          style: TextStyle(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .onSurfaceVariant,
-                              fontSize: 11)),
-                      const Spacer(),
-                      GestureDetector(
-                        onTap: () => _snack(context, 'Frequency: Instantly'),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: Theme.of(context).scaffoldBackgroundColor,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text('Frequency: Instantly',
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  level.label,
                                   style: TextStyle(
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .onSurface,
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w600)),
-                              const SizedBox(width: 4),
-                              Icon(Icons.keyboard_arrow_down_rounded,
-                                  size: 15,
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurfaceVariant),
-                            ],
+                                    color:
+                                        Theme.of(context).colorScheme.onSurface,
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  desc,
+                                  style: TextStyle(
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant,
+                                    fontSize: 11,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
+                          Icon(
+                            currentLevel == level
+                                ? Icons.radio_button_checked_rounded
+                                : Icons.radio_button_off_rounded,
+                            color: currentLevel == level
+                                ? context.palette.brand
+                                : Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
+                          ),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
                 ],
-              ),
-            ),
-          )),
-    ]);
+              ],
+            );
+          },
+        );
+      },
+    );
   }
 }
 
-/// Channel Rules — rule cards, acknowledgement checkbox, edit/got-it actions.
-class ChannelRulesScreen extends StatefulWidget {
-  const ChannelRulesScreen({super.key});
+/// Channel Rules — Firestore-backed rules list with admin editor & member ack.
+class ChannelRulesScreen extends ConsumerStatefulWidget {
+  const ChannelRulesScreen({super.key, this.channelId = ''});
+
+  final String channelId;
 
   @override
-  State<ChannelRulesScreen> createState() => _ChannelRulesScreenState();
+  ConsumerState<ChannelRulesScreen> createState() => _ChannelRulesScreenState();
 }
 
-class _ChannelRulesScreenState extends State<ChannelRulesScreen> {
+class _ChannelRulesScreenState extends ConsumerState<ChannelRulesScreen> {
   bool _ack = false;
+  bool _saving = false;
 
-  static const _rules = [
-    (
-      'Be Respectful',
-      'Treat everyone with kindness and respect. No harassment, hate speech or personal attacks.'
-    ),
-    (
-      'No Spam',
-      'Avoid repetitive messages, unsolicited promotions or misleading links. Keep the channel valuable for everyone.'
-    ),
-    (
-      'No Illegal Content',
-      'Do not share content that is illegal, dangerous, self-harm related or violates any laws.'
-    ),
-    (
-      'Protect Privacy',
-      'Do not share personal information about yourself or others without consent. Respect everyone’s privacy.'
-    ),
-    (
-      'Keep It Relevant',
-      'Share content that is related to the channel’s topic. Off-topic content may be removed.'
-    ),
-  ];
+  Future<void> _openEditor(List<String> currentRules) async {
+    final controller = TextEditingController(
+      text: currentRules.join('\n'),
+    );
+    final updated = await showDialog<List<String>>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Edit Channel Rules'),
+        content: TextField(
+          controller: controller,
+          maxLines: 8,
+          decoration: const InputDecoration(
+            hintText: 'Enter one rule per line',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final lines = controller.text
+                  .split('\n')
+                  .map((e) => e.trim())
+                  .where((e) => e.isNotEmpty)
+                  .toList();
+              Navigator.pop(ctx, lines);
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (updated == null || widget.channelId.isEmpty) return;
+    setState(() => _saving = true);
+    try {
+      await ref.read(channelRepositoryProvider).management.updateChannelRules(
+            channelId: widget.channelId,
+            rules: updated,
+          );
+      if (mounted) _snack(context, 'Channel rules updated');
+    } catch (e) {
+      if (mounted) _snack(context, 'Could not update rules: $e');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _acknowledge() async {
+    final uid = ref.read(authRepositoryProvider).currentUser?.uid;
+    if (uid == null || widget.channelId.isEmpty) return;
+    setState(() => _saving = true);
+    try {
+      await ref.read(channelRepositoryProvider).management.acknowledgeRules(
+            channelId: widget.channelId,
+            uid: uid,
+          );
+      if (!mounted) return;
+      _snack(context, 'Rules acknowledged — welcome!');
+      Navigator.of(context).maybePop();
+    } catch (e) {
+      if (mounted) _snack(context, 'Could not save acknowledgement: $e');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Pk.page(context: context, title: 'Channel Rules', children: [
-      PkCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+    final repo = ref.watch(channelRepositoryProvider);
+    final uid = ref.watch(authStateProvider).valueOrNull?.uid;
+
+    return StreamBuilder<ChannelModel?>(
+      stream: repo.streamChannel(widget.channelId),
+      builder: (context, chSnap) {
+        final channel = chSnap.data;
+        final isAdmin = uid != null &&
+            channel != null &&
+            (channel.ownerUid == uid || channel.adminUids.contains(uid));
+        return StreamBuilder<Map<String, dynamic>>(
+          stream: repo.management.streamChannelDoc(widget.channelId),
+          builder: (context, docSnap) {
+            final rawRules = docSnap.data?['rules'];
+            final rules = rawRules is List
+                ? rawRules.map((e) => e.toString()).where((e) => e.isNotEmpty).toList()
+                : const <String>[];
+
+            return Pk.page(
+              context: context,
+              title: 'Channel Rules',
               children: [
-                Container(
-                  width: 42,
-                  height: 42,
-                  decoration: const BoxDecoration(
-                      shape: BoxShape.circle, gradient: Pk.brandGradient),
-                  child: const Center(
-                      child: Icon(Icons.campaign_rounded,
-                          color: Colors.white, size: 21)),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
+                PkCard(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
                         children: [
-                          Flexible(
-                            child: Text('Postgram News',
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                    color:
-                                        Theme.of(context).colorScheme.onSurface,
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w800)),
+                          CircleAvatar(
+                            radius: 21,
+                            backgroundColor: context.palette.brandSoft,
+                            backgroundImage: (channel?.photoUrl ?? '').isNotEmpty
+                                ? NetworkImage(channel!.photoUrl!)
+                                : null,
+                            child: (channel?.photoUrl ?? '').isEmpty
+                                ? Icon(Icons.campaign_rounded,
+                                    color: context.palette.brand, size: 21)
+                                : null,
                           ),
-                          const SizedBox(width: 4),
-                          const VerifiedSeal(size: 13),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  channel?.name ?? 'Channel',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Theme.of(context).colorScheme.onSurface,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                Text(
+                                  channel == null
+                                      ? 'Loading…'
+                                      : '@${channel.channelUsername} • ${channel.subscribersCount} members • ${channel.isPrivate ? 'Private' : 'Public'} Channel',
+                                  style: TextStyle(
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant,
+                                    fontSize: 10.5,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                         ],
                       ),
-                      Text('@postgramnews • 48.2K members • Public Channel',
+                      if ((channel?.description ?? '').isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Text(
+                          channel!.description!,
                           style: TextStyle(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .onSurfaceVariant,
-                              fontSize: 10.5)),
+                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            fontSize: 11.5,
+                            height: 1.5,
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Text(
-              'Official channel for the latest updates, product news, and community highlights. Stay informed, stay connected.',
-              style: TextStyle(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  fontSize: 11.5,
-                  height: 1.5),
-            ),
-          ],
-        ),
-      ),
-      const SectionLabel('Channel Rules'),
-      Text(
-        'These rules help keep our community safe, respectful and enjoyable for everyone.',
-        style: TextStyle(
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
-            fontSize: 12,
-            height: 1.5),
-      ),
-      const SizedBox(height: 12),
-      ..._rules.map((r) => Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: PkCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(r.$1,
-                      style: TextStyle(
-                          color: Theme.of(context).colorScheme.onSurface,
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w800)),
-                  const SizedBox(height: 4),
-                  Text(r.$2,
-                      style: TextStyle(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                          fontSize: 11.5,
-                          height: 1.5)),
-                ],
-              ),
-            ),
-          )),
-      const SizedBox(height: 6),
-      PkCard(
-        onTap: () => setState(() => _ack = !_ack),
-        child: Row(
-          children: [
-            Icon(
-              _ack
-                  ? Icons.check_box_rounded
-                  : Icons.check_box_outline_blank_rounded,
-              color: _ack
-                  ? context.palette.brand
-                  : Theme.of(context)
-                      .colorScheme
-                      .onSurfaceVariant
-                      .withValues(alpha: 0.72),
-              size: 21,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                  'I Acknowledge the Rules — By joining this channel, you confirm that you have read, understood and agree to follow these rules.',
+                const SectionLabel('Channel Rules'),
+                Text(
+                  'These rules help keep our community safe, respectful and enjoyable for everyone.',
                   style: TextStyle(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      fontSize: 11.5,
-                      height: 1.5)),
-            ),
-          ],
-        ),
-      ),
-      const SizedBox(height: 14),
-      Row(
-        children: [
-          Expanded(
-            child: OutlinedButton.icon(
-              onPressed: () => _snack(context, 'Rule editor opened'),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: context.palette.brand,
-                side: BorderSide(color: context.palette.brand),
-                minimumSize: const Size(0, 50),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14)),
-              ),
-              icon: const Icon(Icons.edit_rounded, size: 18),
-              label: const Text('Edit Rules'),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: PrimaryButton(
-              label: 'Got it',
-              icon: Icons.check_rounded,
-              onPressed: _ack
-                  ? () {
-                      _snack(context, 'Rules acknowledged — welcome!');
-                      Navigator.of(context).maybePop();
-                    }
-                  : null,
-            ),
-          ),
-        ],
-      ),
-    ]);
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    fontSize: 12,
+                    height: 1.5,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                if (rules.isEmpty)
+                  const InfoNote(
+                    text: 'No custom rules have been added yet.',
+                    icon: Icons.rule_rounded,
+                  )
+                else
+                  for (var i = 0; i < rules.length; i++)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: PkCard(
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            CircleAvatar(
+                              radius: 12,
+                              backgroundColor: context.palette.brandSoft,
+                              child: Text(
+                                '${i + 1}',
+                                style: TextStyle(
+                                  color: context.palette.brand,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                rules[i],
+                                style: TextStyle(
+                                  color: Theme.of(context).colorScheme.onSurface,
+                                  fontSize: 13,
+                                  height: 1.45,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                const SizedBox(height: 6),
+                PkCard(
+                  onTap: () => setState(() => _ack = !_ack),
+                  child: Row(
+                    children: [
+                      Icon(
+                        _ack
+                            ? Icons.check_box_rounded
+                            : Icons.check_box_outline_blank_rounded,
+                        color: _ack
+                            ? context.palette.brand
+                            : Theme.of(context)
+                                .colorScheme
+                                .onSurfaceVariant
+                                .withValues(alpha: 0.72),
+                        size: 21,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'I Acknowledge the Rules — I have read and agree to follow these rules.',
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            fontSize: 11.5,
+                            height: 1.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    if (isAdmin) ...[
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _saving ? null : () => _openEditor(rules),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: context.palette.brand,
+                            side: BorderSide(color: context.palette.brand),
+                            minimumSize: const Size(0, 50),
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14)),
+                          ),
+                          icon: const Icon(Icons.edit_rounded, size: 18),
+                          label: const Text('Edit Rules'),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                    ],
+                    Expanded(
+                      child: PrimaryButton(
+                        label: _saving ? 'Saving…' : 'Got it',
+                        icon: Icons.check_rounded,
+                        onPressed: (_ack && !_saving) ? _acknowledge : null,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
   }
 }
 
-/// Channel Invite Link — link display, copy + QR, permissions, expiry, uses,
-/// generate & revoke.
-class ChannelInviteLinkScreen extends StatefulWidget {
-  const ChannelInviteLinkScreen({super.key});
+/// Channel Invite Link — Firestore-backed invite links, create, copy & revoke.
+class ChannelInviteLinkScreen extends ConsumerStatefulWidget {
+  const ChannelInviteLinkScreen({super.key, this.channelId = ''});
+
+  final String channelId;
 
   @override
-  State<ChannelInviteLinkScreen> createState() =>
+  ConsumerState<ChannelInviteLinkScreen> createState() =>
       _ChannelInviteLinkScreenState();
 }
 
-class _ChannelInviteLinkScreenState extends State<ChannelInviteLinkScreen> {
+class _ChannelInviteLinkScreenState
+    extends ConsumerState<ChannelInviteLinkScreen> {
   String _permission = 'Allow new members';
+  bool _busy = false;
+
+  String _permissionKey() {
+    if (_permission == 'Require approval') return 'approval';
+    if (_permission == 'Allow admin invitation only') return 'admin_only';
+    return 'allow';
+  }
+
+  Future<void> _generateNewLink() async {
+    final uid = ref.read(authRepositoryProvider).currentUser?.uid;
+    if (uid == null || widget.channelId.isEmpty || _busy) return;
+    setState(() => _busy = true);
+    try {
+      await ref.read(channelRepositoryProvider).management.createInvite(
+            channelId: widget.channelId,
+            createdBy: uid,
+            permission: _permissionKey(),
+          );
+      if (mounted) _snack(context, 'New invite link generated');
+    } catch (e) {
+      if (mounted) _snack(context, 'Could not generate invite link: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _revokeLink(ChannelInvite invite) async {
+    if (widget.channelId.isEmpty || _busy) return;
+    setState(() => _busy = true);
+    try {
+      await ref.read(channelRepositoryProvider).management.revokeInvite(
+            channelId: widget.channelId,
+            code: invite.code,
+          );
+      if (mounted) _snack(context, 'Invite link revoked');
+    } catch (e) {
+      if (mounted) _snack(context, 'Could not revoke invite link: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Pk.page(context: context, title: 'Channel Invite Link', children: [
-      PkCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+    final repo = ref.watch(channelRepositoryProvider);
+
+    return StreamBuilder<ChannelModel?>(
+      stream: repo.streamChannel(widget.channelId),
+      builder: (context, chSnap) {
+        final channel = chSnap.data;
+        return StreamBuilder<List<ChannelInvite>>(
+          stream: repo.management.streamInvites(widget.channelId),
+          builder: (context, invSnap) {
+            final invites = invSnap.data ?? const <ChannelInvite>[];
+            final activeInvite = invites.where((i) => i.active).firstOrNull;
+            final link = activeInvite != null
+                ? 'https://postgram.app/join/channel/${activeInvite.code}'
+                : (channel != null
+                    ? 'https://postgram.app/@${channel.channelUsername}'
+                    : 'No active invite link');
+
+            return Pk.page(
+              context: context,
+              title: 'Channel Invite Link',
               children: [
-                Container(
-                  width: 42,
-                  height: 42,
-                  decoration: const BoxDecoration(
-                      shape: BoxShape.circle, gradient: Pk.brandGradient),
-                  child: const Center(
-                      child: Icon(Icons.explore_rounded,
-                          color: Colors.white, size: 21)),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
+                PkCard(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('The Daily Explorers',
+                      Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 21,
+                            backgroundColor: context.palette.brandSoft,
+                            backgroundImage: (channel?.photoUrl ?? '').isNotEmpty
+                                ? NetworkImage(channel!.photoUrl!)
+                                : null,
+                            child: (channel?.photoUrl ?? '').isEmpty
+                                ? Icon(Icons.campaign_rounded,
+                                    color: context.palette.brand, size: 21)
+                                : null,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  channel?.name ?? 'Channel',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color:
+                                        Theme.of(context).colorScheme.onSurface,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                Text(
+                                  channel == null
+                                      ? 'Loading…'
+                                      : '@${channel.channelUsername}${channel.category != null ? ' • ${channel.category}' : ''}',
+                                  style: TextStyle(
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant,
+                                    fontSize: 10.5,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      if ((channel?.description ?? '').isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          channel!.description!,
                           style: TextStyle(
-                              color: Theme.of(context).colorScheme.onSurface,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w800)),
-                      Text('@dailyexplorers • Travel • Nature • Adventure',
-                          style: TextStyle(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .onSurfaceVariant,
-                              fontSize: 10.5)),
+                            color:
+                                Theme.of(context).colorScheme.onSurfaceVariant,
+                            fontSize: 11,
+                            height: 1.4,
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-                'Real places. Better stories. Join our community of travel lovers and explore the world together.',
-                style: TextStyle(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    fontSize: 11,
-                    height: 1.4)),
-          ],
-        ),
-      ),
-      const SectionLabel('Invitation Link'),
-      PkCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Share this link to invite people to join this channel.',
-                style: TextStyle(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    fontSize: 11.5)),
-            const SizedBox(height: 10),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-              decoration: BoxDecoration(
-                color: Theme.of(context).scaffoldBackgroundColor,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Text(
-                'https://postgram.app/channel/dailyexplorers/invite/7f3a9c',
-                style: TextStyle(
-                    color: context.palette.brand,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600),
-              ),
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () =>
-                        _snack(context, 'Invite link copied to clipboard'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: context.palette.brand,
-                      side: BorderSide(color: context.palette.brand),
-                      minimumSize: const Size(0, 42),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12)),
+                const SectionLabel('Invitation Link'),
+                PkCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Share this link to invite people to join this channel.',
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 12),
+                        decoration: BoxDecoration(
+                          color: Theme.of(context).scaffoldBackgroundColor,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          link,
+                          style: TextStyle(
+                            color: context.palette.brand,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () async {
+                                await Clipboard.setData(
+                                    ClipboardData(text: link));
+                                if (context.mounted) {
+                                  _snack(context,
+                                      'Invite link copied to clipboard');
+                                }
+                              },
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: context.palette.brand,
+                                side: BorderSide(color: context.palette.brand),
+                                minimumSize: const Size(0, 42),
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12)),
+                              ),
+                              icon: const Icon(Icons.copy_rounded, size: 17),
+                              label: const Text('Copy Link'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SectionLabel('Invitation Permissions'),
+                PkCard(
+                  child: Column(
+                    children: [
+                      _permTile(
+                          'Allow new members', 'Let people join using the link.'),
+                      const Divider(height: 1),
+                      _permTile('Require approval',
+                          'Review members before they join.'),
+                      const Divider(height: 1),
+                      _permTile('Allow admin invitation only',
+                          'Only admins can invite new members.'),
+                    ],
+                  ),
+                ),
+                const SectionLabel('Link Status'),
+                ValueRow(
+                  icon: Icons.schedule_rounded,
+                  label: 'Link Expires',
+                  value: activeInvite?.expiresAt != null
+                      ? '${activeInvite!.expiresAt!.year}-${activeInvite.expiresAt!.month.toString().padLeft(2, '0')}-${activeInvite.expiresAt!.day.toString().padLeft(2, '0')}'
+                      : (activeInvite == null ? 'No active invite' : 'Never'),
+                ),
+                const SizedBox(height: 8),
+                ValueRow(
+                  icon: Icons.people_rounded,
+                  label: 'Total Uses',
+                  value: activeInvite != null
+                      ? '${activeInvite.uses} / ${activeInvite.maxUses}'
+                      : 'No active invite',
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _busy ? null : _generateNewLink,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: context.palette.brand,
+                          side: BorderSide(color: context.palette.brand),
+                          minimumSize: const Size(0, 50),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14)),
+                        ),
+                        icon: const Icon(Icons.refresh_rounded, size: 18),
+                        label: const Text('Generate New Link'),
+                      ),
                     ),
-                    icon: const Icon(Icons.copy_rounded, size: 17),
-                    label: const Text('Copy Link'),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Container(
-                  width: 62,
-                  height: 62,
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.primaryContainer,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Center(
-                    child: Icon(Icons.qr_code_2_rounded,
-                        color: context.palette.brand, size: 34),
-                  ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: (_busy || activeInvite == null)
+                            ? null
+                            : () => _revokeLink(activeInvite),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: context.palette.negative,
+                          side: BorderSide(color: context.palette.negative),
+                          minimumSize: const Size(0, 50),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14)),
+                        ),
+                        icon: const Icon(Icons.link_off_rounded, size: 18),
+                        label: const Text('Revoke Link'),
+                      ),
+                    ),
+                  ],
                 ),
               ],
-            ),
-            const SizedBox(height: 8),
-            Text('Scan to join',
-                style: TextStyle(
-                    color: Theme.of(context)
-                        .colorScheme
-                        .onSurfaceVariant
-                        .withValues(alpha: 0.72),
-                    fontSize: 10.5)),
-          ],
-        ),
-      ),
-      const SectionLabel('Invitation Permissions'),
-      PkCard(
-        child: Column(
-          children: [
-            _permTile('Allow new members', 'Let people join using the link.'),
-            const Divider(height: 1),
-            _permTile('Require approval', 'Review members before they join.'),
-            const Divider(height: 1),
-            _permTile('Allow admin invitation only',
-                'Only admins can invite new members.'),
-          ],
-        ),
-      ),
-      const SectionLabel('Link Status'),
-      const ValueRow(
-          icon: Icons.schedule_rounded,
-          label: 'Link Expires',
-          value: 'Apr 25, 2025 at 9:41 AM (in 7 days)'),
-      const SizedBox(height: 8),
-      const ValueRow(
-          icon: Icons.people_rounded, label: 'Total Uses', value: '0 / 100'),
-      const SizedBox(height: 16),
-      Row(
-        children: [
-          Expanded(
-            child: OutlinedButton.icon(
-              onPressed: () => _snack(context, 'New invite link generated'),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: context.palette.brand,
-                side: BorderSide(color: context.palette.brand),
-                minimumSize: const Size(0, 50),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14)),
-              ),
-              icon: const Icon(Icons.refresh_rounded, size: 18),
-              label: const Text('Generate New Link'),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: OutlinedButton.icon(
-              onPressed: () => _snack(context, 'Invite link revoked'),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: context.palette.negative,
-                side: BorderSide(color: context.palette.negative),
-                minimumSize: const Size(0, 50),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14)),
-              ),
-              icon: const Icon(Icons.link_off_rounded, size: 18),
-              label: const Text('Revoke Link'),
-            ),
-          ),
-        ],
-      ),
-    ]);
+            );
+          },
+        );
+      },
+    );
   }
 
   Widget _permTile(String title, String subtitle) {

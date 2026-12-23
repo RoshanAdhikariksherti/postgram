@@ -35,12 +35,18 @@ class LiveStreamViewerScreen extends ConsumerStatefulWidget {
   final String? streamId;
   final String? hostUsername;
   final String? hostAvatar;
+  final bool isActive;
+  final bool isTabRoot;
+  final VoidCallback? onNextLive;
 
   const LiveStreamViewerScreen({
     super.key,
     this.streamId,
     this.hostUsername,
     this.hostAvatar,
+    this.isActive = true,
+    this.isTabRoot = false,
+    this.onNextLive,
   });
 
   @override
@@ -50,15 +56,29 @@ class LiveStreamViewerScreen extends ConsumerStatefulWidget {
 
 class _LiveStreamViewerScreenState extends ConsumerState<LiveStreamViewerScreen>
     with WidgetsBindingObserver, TickerProviderStateMixin {
-  final TextEditingController _commentController = TextEditingController();
   final _rtc = LiveWebRTCService.instance;
   bool _isFollowing = false;
   bool _joined = false;
   bool _mediaReady = false;
   bool _streamEnded = false;
   bool _connecting = false;
+  /// True when this account is the host of the stream being viewed. The
+  /// viewer must not run WebRTC `watch()` in that case because the shared
+  /// LiveWebRTCService singleton would tear down the ongoing host broadcast
+  /// and the screen would stay on "Connecting…" forever.
+  bool _isOwnStream = false;
   bool _followingBusy = false;
   bool _followRequested = false;
+  /// Monotonic token for join/open attempts. Incremented whenever this page
+  /// stops being the active viewer (swipe away, leave, dispose). A pending
+  /// `_joinAndOpen`/`_openMedia` from a previous activation must bail once its
+  /// token is stale — otherwise its late `LiveWebRTCService.watch()` would
+  /// tear down the session of the page that is now on screen and that page
+  /// would hang on "Connecting…" forever.
+  int _joinGeneration = 0;
+  /// Auto-retry budget: the first connect timeout gets one silent reconnect
+  /// attempt before surfacing the "did not connect" error to the user.
+  bool _autoRetriedConnect = false;
   int _likesCount = 0;
   LiveStreamRepository? _repo;
   StreamSubscription<void>? _remoteSub;
@@ -89,7 +109,11 @@ class _LiveStreamViewerScreenState extends ConsumerState<LiveStreamViewerScreen>
     _livePulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1000),
-    )..repeat(reverse: true);
+    );
+    // Only animate the LIVE pulse for the page that is actually on screen;
+    // a PageView keeps neighbours mounted and a per-frame pulse on each one
+    // saturates the raster thread on low-end devices during scroll.
+    if (widget.isActive) _livePulseController.repeat(reverse: true);
 
     _viewerCountController = AnimationController(
       vsync: this,
@@ -97,15 +121,61 @@ class _LiveStreamViewerScreenState extends ConsumerState<LiveStreamViewerScreen>
     );
 
     final id = widget.streamId;
-    if (id != null) {
+    if (id != null && widget.isActive) {
       unawaited(_joinAndOpen(id));
     }
   }
 
+  @override
+  void didUpdateWidget(covariant LiveStreamViewerScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final id = widget.streamId;
+    if (id == null) return;
+    if (!oldWidget.isActive && widget.isActive) {
+      if (!_livePulseController.isAnimating) {
+        _livePulseController.repeat(reverse: true);
+      }
+      unawaited(_joinAndOpen(id));
+    } else if (oldWidget.isActive && !widget.isActive) {
+      _livePulseController.stop();
+      _leaveCurrentStream(id);
+    }
+  }
+
+  void _leaveCurrentStream(String id) {
+    // Invalidate any in-flight join for this page so a slow Firestore await
+    // can no longer issue a stale watch() after this page went inactive.
+    _joinGeneration++;
+    _connectTimeout?.cancel();
+    _remoteSub?.cancel();
+    _endedSub?.cancel();
+    _errorSub?.cancel();
+    if (_joined) {
+      _joined = false;
+      unawaited(_repo?.leaveStream(id).catchError((_) {}) ?? Future.value());
+    }
+    if (!_isOwnStream) {
+      unawaited(_rtc.leaveStream(streamId: id));
+    }
+    if (mounted) {
+      setState(() {
+        _mediaReady = false;
+        _connecting = false;
+      });
+    }
+  }
+
   Future<void> _joinAndOpen(String streamId) async {
+    final generation = ++_joinGeneration;
+    _autoRetriedConnect = false;
     try {
-      final stream = await _repo!.getFreshLiveStream(streamId);
-      if (!mounted) return;
+      // Stream lookup and the join write are independent — run them in
+      // parallel so reconnecting doesn't pay two serial round-trips.
+      final joinTask = _repo!.joinStream(streamId).catchError((_) {});
+      final streamTask = _repo!.getFreshLiveStream(streamId);
+      final stream = await streamTask;
+      await joinTask;
+      if (!mounted || generation != _joinGeneration) return;
       if (stream == null) {
         setState(() {
           _streamEnded = true;
@@ -113,16 +183,45 @@ class _LiveStreamViewerScreenState extends ConsumerState<LiveStreamViewerScreen>
         });
         return;
       }
-      await _repo!.joinStream(streamId);
+      // Track the highest concurrent viewer count for the stream summary.
+      // Best-effort: a rules denial or offline write must never surface as an
+      // unhandled async error in the logs.
+      unawaited(
+        _repo!.updatePeakViewers(
+          streamId,
+          stream.viewerCount + 1,
+        ).catchError((_) {}),
+      );
       _joined = true;
       unawaited(_loadFollowState(stream.hostUid));
-      await _openMedia(streamId);
+      final me = ref.read(authRepositoryProvider).currentUser;
+      if (me != null && me.uid == stream.hostUid) {
+        // Viewing our own broadcast: reuse the host's local preview instead
+        // of joining via WebRTC (watch() would kill the host session).
+        _isOwnStream = true;
+        if (mounted) {
+          setState(() {
+            _mediaReady = _rtc.hasLocalVideo;
+            _connecting = false;
+            _notice = _rtc.hasLocalVideo
+                ? null
+                : 'Your live video is broadcasting on another screen.';
+          });
+        } else {
+          _mediaReady = _rtc.hasLocalVideo;
+          _connecting = false;
+        }
+      } else {
+        await _openMedia(streamId, generation: generation);
+      }
 
       // Initialize overlays
-      _initializeOverlays(stream);
+      if (mounted && generation == _joinGeneration) {
+        _initializeOverlays(stream);
+      }
     } catch (error) {
       debugPrint('Could not join live room: $error');
-      if (!mounted) return;
+      if (!mounted || generation != _joinGeneration) return;
       setState(() {
         _connecting = false;
         _notice = 'Could not join this live. Check your connection and retry.';
@@ -225,18 +324,22 @@ class _LiveStreamViewerScreenState extends ConsumerState<LiveStreamViewerScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && _joined && !_streamEnded) {
+    if (state == AppLifecycleState.resumed &&
+        _joined &&
+        !_streamEnded &&
+        !_isOwnStream) {
       final id = widget.streamId;
       if (id != null) unawaited(_retryMedia(id));
     }
   }
 
   /// Real WebRTC media: answers the host's offer and renders the live video.
-  Future<void> _openMedia(String streamId) async {
+  Future<void> _openMedia(String streamId, {int? generation}) async {
     await _remoteSub?.cancel();
     await _endedSub?.cancel();
     await _errorSub?.cancel();
     _connectTimeout?.cancel();
+    if (generation != null && generation != _joinGeneration) return;
     if (mounted) {
       setState(() {
         _connecting = true;
@@ -277,22 +380,53 @@ class _LiveStreamViewerScreenState extends ConsumerState<LiveStreamViewerScreen>
           });
         }
       });
-      await _rtc.watch(streamId);
-      _connectTimeout = Timer(const Duration(seconds: 18), () {
+      // Start the connect budget BEFORE awaiting watch(): the shared
+      // singleton serializes sessions, and a queued/hanging watch() (e.g.
+      // blocked on a slow Firestore delete or peer close inside the service)
+      // must never leave this page stuck on an infinite "Connecting…"
+      // spinner. The timer covers renderer init + session queue + handshake.
+      _connectTimeout = Timer(const Duration(seconds: 20), () {
         if (!mounted || _mediaReady || _streamEnded) return;
+        if (generation != null && generation != _joinGeneration) return;
+        debugPrint(
+          'Live connect timed out for $streamId (mediaReady=$_mediaReady)',
+        );
+        // One silent auto-reconnect before giving up — slow ICE (first
+        // TURN allocation, cellular NAT) often succeeds on the second try.
+        if (!_autoRetriedConnect) {
+          _autoRetriedConnect = true;
+          debugPrint('Auto-retrying live connect for $streamId');
+          // _retryMedia bails while a connect is in flight — clear it first.
+          setState(() => _connecting = false);
+          unawaited(_retryMedia(streamId));
+          return;
+        }
         setState(() {
           _connecting = false;
           _notice = 'The host video did not connect. Try reconnecting.';
         });
       });
-    } catch (_) {
-      if (mounted) {
-        setState(() {
-          _connecting = false;
-          _notice =
-              'Live video is unavailable. Check your connection and retry.';
-        });
+      // The shared singleton service serializes sessions; re-check staleness
+      // after the await because a queued watch() from this page must never
+      // run once another page took over the session.
+      if (generation != null && generation != _joinGeneration) return;
+      await _rtc.watch(streamId);
+      if (generation != null && generation != _joinGeneration) {
+        // We went inactive while waiting for the session lock — hand the
+        // service back so it does not stay joined to an off-screen stream.
+        // (leaveStream ignores ids that no longer match the active session.)
+        unawaited(_rtc.leaveStream(streamId: streamId));
+        return;
       }
+    } catch (error) {
+      debugPrint('Live media open failed for $streamId: $error');
+      if (!mounted) return;
+      if (generation != null && generation != _joinGeneration) return;
+      setState(() {
+        _connecting = false;
+        _notice =
+            'Live video is unavailable. Check your connection and retry.';
+      });
     }
   }
 
@@ -313,7 +447,7 @@ class _LiveStreamViewerScreenState extends ConsumerState<LiveStreamViewerScreen>
         });
         return;
       }
-      await _openMedia(streamId);
+      await _openMedia(streamId, generation: _joinGeneration);
     } catch (error) {
       debugPrint('Live reconnect failed: $error');
       if (mounted) {
@@ -328,6 +462,9 @@ class _LiveStreamViewerScreenState extends ConsumerState<LiveStreamViewerScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    // Invalidate in-flight joins: a disposed page must never enqueue a
+    // watch() after its leaveStream().
+    _joinGeneration++;
     _connectTimeout?.cancel();
     _viewerCountTimer?.cancel();
     _livePulseController.dispose();
@@ -336,11 +473,14 @@ class _LiveStreamViewerScreenState extends ConsumerState<LiveStreamViewerScreen>
     if (_joined && id != null) {
       unawaited(_repo?.leaveStream(id).catchError((_) {}) ?? Future.value());
     }
-    unawaited(_rtc.leaveStream());
+    // Leaving our own broadcast must not tear down the host session that is
+    // still running in LiveWebRTCService on this device.
+    if (!_isOwnStream) {
+      unawaited(_rtc.leaveStream(streamId: id));
+    }
     _remoteSub?.cancel();
     _endedSub?.cancel();
     _errorSub?.cancel();
-    _commentController.dispose();
     super.dispose();
   }
 
@@ -348,21 +488,6 @@ class _LiveStreamViewerScreenState extends ConsumerState<LiveStreamViewerScreen>
     if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(1)}M';
     if (n >= 1000) return '${(n / 1000).toStringAsFixed(1)}K';
     return '$n';
-  }
-
-  void _addComment() {
-    final text = _commentController.text.trim();
-    final id = widget.streamId;
-    if (text.isEmpty || id == null) return;
-    final user = ref.read(authRepositoryProvider).currentUser;
-    _repo?.sendChatMessage(
-      streamId: id,
-      userId: user?.uid ?? '',
-      username: user?.displayName ?? user?.email ?? 'you',
-      text: text,
-    );
-    _commentController.clear();
-    ref.invalidate(liveChatProvider(id));
   }
 
   /// One-tap emoji reaction: posts the emoji to live chat for everyone.
@@ -592,12 +717,7 @@ class _LiveStreamViewerScreenState extends ConsumerState<LiveStreamViewerScreen>
     try {
       await _repo?.sendGift(
         streamId: id,
-        userId: user.uid,
-        username: user.displayName ?? user.email?.split('@').first ?? 'you',
-        photoUrl: user.photoURL,
-        giftName: gift.name,
-        emoji: gift.emoji,
-        points: gift.points,
+        giftId: gift.id,
       );
     } catch (error) {
       if (mounted) {
@@ -608,33 +728,34 @@ class _LiveStreamViewerScreenState extends ConsumerState<LiveStreamViewerScreen>
     }
   }
 
-  void _openEffectPicker() {
-    setState(() => _showEffectPicker = true);
-  }
-
-  void _openBeautyPanel() {
-    _openEffectPicker();
-  }
-
   void _onEffectSelected(LiveTikTokEffect effect) {
     setState(() => _currentEffect = effect);
+    // Only the host may publish the room's visual effect — viewer choices are
+    // local-only so rules never deny the write (it would surface as an error).
     final id = widget.streamId;
-    if (id != null) {
-      _repo?.updateVisualEffect(id, effect.cameraEffect.id);
+    if (id != null && _isOwnStream) {
+      unawaited(
+        _repo?.updateVisualEffect(id, effect.cameraEffect.id).catchError(
+          (_) {},
+        ) ?? Future<void>.value(),
+      );
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final streamAsync = widget.streamId == null
+    // Inactive pages (PageView pre-builds neighbors) must not open any
+    // Firestore listeners; only the visible stream subscribes.
+    final active = widget.isActive && widget.streamId != null;
+    final streamAsync = !active
         ? const AsyncValue<LiveStreamModel?>.data(null)
         : ref.watch(liveStreamByIdProvider(widget.streamId!));
     final stream = streamAsync.valueOrNull;
-    final chatAsync = widget.streamId == null
+    final chatAsync = !active
         ? const AsyncValue<List<LiveChatMessage>>.data([])
         : ref.watch(liveChatProvider(widget.streamId!));
     final messages = chatAsync.valueOrNull ?? <LiveChatMessage>[];
-    final giftsAsync = widget.streamId == null
+    final giftsAsync = !active
         ? const AsyncValue<List<LiveGiftEvent>>.data([])
         : ref.watch(liveGiftEventsProvider(widget.streamId!));
     final gifts = giftsAsync.valueOrNull ?? const <LiveGiftEvent>[];
@@ -662,7 +783,10 @@ class _LiveStreamViewerScreenState extends ConsumerState<LiveStreamViewerScreen>
                       ? visualEffect
                       : _currentEffect.cameraEffect,
                   child: RTCVideoView(
-                    _rtc.remoteRenderer,
+                    key: ValueKey(
+                      'live-remote-${(_isOwnStream ? _rtc.localRenderer.srcObject : _rtc.remoteRenderer.srcObject)?.id}-$_mediaReady',
+                    ),
+                    _isOwnStream ? _rtc.localRenderer : _rtc.remoteRenderer,
                     objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
                   ),
                 ),
@@ -713,7 +837,7 @@ class _LiveStreamViewerScreenState extends ConsumerState<LiveStreamViewerScreen>
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
-                            if (!_connecting && !_streamEnded) ...[
+                            if (!_connecting && !_streamEnded && !_isOwnStream) ...[
                               const SizedBox(height: 14),
                               FilledButton.icon(
                                 onPressed: widget.streamId == null
@@ -730,6 +854,23 @@ class _LiveStreamViewerScreenState extends ConsumerState<LiveStreamViewerScreen>
                                 ),
                                 icon: const Icon(Icons.refresh_rounded),
                                 label: const Text('Reconnect'),
+                              ),
+                            ],
+                            if (_streamEnded && widget.onNextLive != null) ...[
+                              const SizedBox(height: 14),
+                              FilledButton.icon(
+                                onPressed: widget.onNextLive,
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: _accentViolet,
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 18,
+                                    vertical: 11,
+                                  ),
+                                  shape: const StadiumBorder(),
+                                ),
+                                icon: const Icon(Icons.skip_next_rounded),
+                                label: const Text('Next Live'),
                               ),
                             ],
                           ],
@@ -763,12 +904,13 @@ class _LiveStreamViewerScreenState extends ConsumerState<LiveStreamViewerScreen>
           // Emoji rain
           Positioned.fill(child: LiveEmojiRain(messages: messages)),
 
-          // Gesture layer: double-tap hearts, swipe to next live.
+          // Gesture layer: double-tap hearts, swipe to next live when standalone.
           Positioned.fill(
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onDoubleTap: _sendLike,
-              onVerticalDragEnd: _onVerticalSwipe,
+              onVerticalDragEnd:
+                  widget.onNextLive != null ? null : _onVerticalSwipe,
               child: IgnorePointer(
                 child: Stack(
                   children: [
@@ -798,9 +940,30 @@ class _LiveStreamViewerScreenState extends ConsumerState<LiveStreamViewerScreen>
                     scrollDirection: Axis.horizontal,
                     child: Row(
                       children: [
+                        // Back arrow (top-left) for easy exit.
+                        IconButton(
+                          onPressed: () {
+                            if (widget.isTabRoot) {
+                              context.go('/home');
+                            } else if (context.canPop()) {
+                              context.pop();
+                            } else {
+                              context.go('/live');
+                            }
+                          },
+                          style: IconButton.styleFrom(
+                            backgroundColor: Colors.black.withValues(
+                              alpha: 0.35,
+                            ),
+                            foregroundColor: Colors.white,
+                          ),
+                          icon: const Icon(Icons.arrow_back_rounded, size: 24),
+                        ),
+                        const SizedBox(width: 6),
+
                         // Host Info Capsule
-                        SizedBox(
-                          width: 154,
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 210),
                           child: Align(
                             alignment: Alignment.centerLeft,
                             child: Container(
@@ -994,35 +1157,41 @@ class _LiveStreamViewerScreenState extends ConsumerState<LiveStreamViewerScreen>
                         ),
                         const SizedBox(width: 8),
 
-                        // Effects button
-                        _liveCircleBtn(
-                          icon: Icons.auto_awesome_rounded,
-                          color: _accentViolet,
-                          tooltip: 'Effects',
-                          onTap: _openEffectPicker,
-                        ),
-                        const SizedBox(width: 6),
-
-                        // Beauty/Camera button
-                        _liveCircleBtn(
-                          icon: Icons.face_retouching_natural_rounded,
-                          color: Colors.pinkAccent,
-                          tooltip: 'Beauty & Filters',
-                          onTap: _openBeautyPanel,
-                        ),
-                        const SizedBox(width: 6),
-
-                        // Close Button
-                        IconButton(
-                          onPressed: () => context.canPop()
-                              ? context.pop()
-                              : context.go('/live'),
-                          icon: const Icon(
-                            Icons.close,
-                            color: Colors.white,
-                            size: 24,
+                        if (widget.isTabRoot) ...[
+                          GestureDetector(
+                            onTap: () => context.push('/live/go'),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 11,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: _liveRed,
+                                borderRadius: BorderRadius.circular(18),
+                              ),
+                              child: const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.podcasts_rounded,
+                                    color: Colors.white,
+                                    size: 14,
+                                  ),
+                                  SizedBox(width: 4),
+                                  Text(
+                                    'Go live',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
-                        ),
+                          const SizedBox(width: 6),
+                        ],
                       ],
                     ),
                   ),
@@ -1030,51 +1199,130 @@ class _LiveStreamViewerScreenState extends ConsumerState<LiveStreamViewerScreen>
 
                 const SizedBox(height: 8),
 
-                // TikTok Live Chat with all features
+                // TikTok Live Chat with all features + viewer action rail
                 Expanded(
-                  child: TikTokLiveChat(
-                    streamId: widget.streamId ?? '',
-                    allowComments: stream?.allowGifts ?? true,
-                    onCommentSent: (String text) {
-                      final user = ref.read(authRepositoryProvider).currentUser;
-                      final id = widget.streamId;
-                      if (text.isEmpty || id == null || user == null) return;
-                      ref
-                          .read(liveStreamRepositoryProvider)
-                          .sendChatMessage(
-                            streamId: id,
-                            userId: user.uid,
-                            username:
-                                user.displayName ??
-                                user.email?.split('@').first ??
-                                'you',
-                            photoUrl: user.photoURL,
-                            text: text,
-                          );
-                    },
-                    onEmojiSent: _sendQuickReaction,
-                    onGiftSent: (TikTokGiftOption gift) async {
-                      final user = ref.read(authRepositoryProvider).currentUser;
-                      if (user == null) return;
-                      await _repo?.sendGift(
-                        streamId: widget.streamId!,
-                        userId: user.uid,
-                        username:
-                            user.displayName ??
-                            user.email?.split('@').first ??
-                            'you',
-                        photoUrl: user.photoURL,
-                        giftName: gift.name,
-                        emoji: gift.emoji,
-                        points: gift.points,
-                      );
-                    },
-                    messages: messages
-                        .where((message) => message.kind != 'emoji')
-                        .toList(growable: false),
-                    gifts: gifts,
-                    viewerCount: stream?.viewerCount ?? 0,
-                    likesCount: _likesCount,
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: Padding(
+                          padding: EdgeInsets.only(
+                            right: _isOwnStream ? 0 : 68,
+                          ),
+                          child: TikTokLiveChat(
+                          streamId: widget.streamId ?? '',
+                          allowComments: stream?.allowComments ?? true,
+                          allowGifts: stream?.allowGifts ?? true,
+                          onCommentSent: (String text) {
+                            final user = ref
+                                .read(authRepositoryProvider)
+                                .currentUser;
+                            final id = widget.streamId;
+                            if (text.isEmpty || id == null || user == null) {
+                              return;
+                            }
+                            ref
+                                .read(liveStreamRepositoryProvider)
+                                .sendChatMessage(
+                                  streamId: id,
+                                  userId: user.uid,
+                                  username:
+                                      user.displayName ??
+                                      user.email?.split('@').first ??
+                                      'you',
+                                  photoUrl: user.photoURL,
+                                  text: text,
+                                );
+                          },
+                          onEmojiSent: _sendQuickReaction,
+                          onGiftSent: (TikTokGiftOption gift) async {
+                            final user = ref
+                                .read(authRepositoryProvider)
+                                .currentUser;
+                            if (user == null) return;
+                            await _repo?.sendGift(
+                              streamId: widget.streamId!,
+                              giftId: gift.id,
+                            );
+                          },
+                          messages: messages
+                              .where((message) => message.kind != 'emoji')
+                              .toList(growable: false),
+                          gifts: gifts,
+                          viewerCount: stream?.viewerCount ?? 0,
+                          likesCount: _likesCount,
+                        ),
+                        ),
+                      ),
+                      // Viewer action rail: love, comment, gift, share
+                      if (!_isOwnStream)
+                        Positioned(
+                          right: 8,
+                          bottom: 12,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              _viewerRailBtn(
+                                icon: Icons.favorite_rounded,
+                                color: Colors.pinkAccent,
+                                label: '$_likesCount',
+                                onTap: _sendLike,
+                              ),
+                              const SizedBox(height: 12),
+                              _viewerRailBtn(
+                                icon: Icons.mode_comment_rounded,
+                                color: Colors.white,
+                                label: 'Comment',
+                                onTap: () {
+                                  final id = widget.streamId;
+                                  if (id == null) return;
+                                  showTikTokLiveChatSheet(
+                                    context: context,
+                                    ref: ref,
+                                    streamId: id,
+                                    allowComments:
+                                        stream?.allowComments ?? true,
+                                    initialMessages: messages,
+                                    onCommentSent: (text) {
+                                      final user = ref
+                                          .read(authRepositoryProvider)
+                                          .currentUser;
+                                      if (user == null) return;
+                                      ref
+                                          .read(liveStreamRepositoryProvider)
+                                          .sendChatMessage(
+                                            streamId: id,
+                                            userId: user.uid,
+                                            username:
+                                                user.displayName ??
+                                                user.email?.split('@').first ??
+                                                'you',
+                                            photoUrl: user.photoURL,
+                                            text: text,
+                                          );
+                                    },
+                                  );
+                                },
+                              ),
+                              if (stream?.allowGifts ?? true) ...[
+                                const SizedBox(height: 12),
+                                _viewerRailBtn(
+                                  icon: Icons.card_giftcard_rounded,
+                                  color: Colors.amberAccent,
+                                  label: 'Gift',
+                                  onTap: _openGiftSheet,
+                                ),
+                              ],
+                              const SizedBox(height: 12),
+                              _viewerRailBtn(
+                                icon: Icons.ios_share_rounded,
+                                color: Colors.white,
+                                label: 'Share',
+                                onTap: () => _shareStream(stream),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
                   ),
                 ),
               ],
@@ -1102,26 +1350,36 @@ class _LiveStreamViewerScreenState extends ConsumerState<LiveStreamViewerScreen>
     );
   }
 
-  Widget _liveCircleBtn({
+  Widget _viewerRailBtn({
     required IconData icon,
+    required Color color,
+    required String label,
     required VoidCallback onTap,
-    String? tooltip,
-    Color color = Colors.white,
-    Color? bgColor,
-  }) => Tooltip(
-    message: tooltip ?? '',
-    child: GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 38,
-        height: 38,
-        decoration: BoxDecoration(
-          color: bgColor ?? Colors.black.withValues(alpha: 0.45),
-          shape: BoxShape.circle,
-          border: Border.all(color: color.withValues(alpha: 0.3)),
+  }) => GestureDetector(
+    onTap: onTap,
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 44,
+          height: 44,
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.5),
+            shape: BoxShape.circle,
+            border: Border.all(color: color.withValues(alpha: 0.4)),
+          ),
+          child: Icon(icon, color: color, size: 22),
         ),
-        child: Icon(icon, color: color, size: 19),
-      ),
+        const SizedBox(height: 3),
+        Text(
+          label,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ],
     ),
   );
 }

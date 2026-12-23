@@ -2,11 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:go_router/go_router.dart';
 import 'package:postgram/features/hashtags/models/hashtag_model.dart';
 import 'package:postgram/features/hashtags/repositories/hashtag_repository.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
-import 'package:postgram/features/hashtags/models/hashtag_model.dart';
 
 const Color _ink = Color(0xFF181233);
 const Color _muted = Color(0xFF8C86A3);
@@ -80,7 +78,12 @@ class _HashtagSuggestionsScreenState
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
             child: Container(
-              height: 42,
+              // minHeight instead of a fixed height: a TextField grows past a
+              // hard 42px box (default content padding + line height, and any
+              // system text scaling), which overflowed the Row on the bottom.
+              // Letting it expand keeps the pill shape and kills the overflow.
+              constraints: const BoxConstraints(minHeight: 42),
+              alignment: Alignment.center,
               padding: const EdgeInsets.symmetric(horizontal: 12),
               decoration: BoxDecoration(
                 color: context.palette.surface,

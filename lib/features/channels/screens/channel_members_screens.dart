@@ -353,6 +353,72 @@ class _ChannelMembersScreenState extends ConsumerState<ChannelMembersScreen> {
     );
   }
 
+  Future<void> _confirmRemove(ChannelMember target) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Remove ${target.handle}?'),
+        content: const Text(
+          'They will be removed from the channel and can rejoin if invited.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(
+              'Remove',
+              style: TextStyle(color: context.palette.negative),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _run(
+      '${target.handle} removed',
+      () => ref
+          .read(channelRepositoryProvider)
+          .management
+          .removeMember(channelId: widget.channelId, uid: target.uid),
+    );
+  }
+
+  Future<void> _confirmTransferOwnership(ChannelMember target) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Transfer ownership to ${target.handle}?'),
+        content: const Text(
+          'They become the owner with full control. You will become an admin.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(
+              'Transfer',
+              style: TextStyle(color: context.palette.brand),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _run(
+      'Ownership transferred to ${target.handle}',
+      () => ref
+          .read(channelRepositoryProvider)
+          .management
+          .transferOwnership(channelId: widget.channelId, uid: target.uid),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
@@ -514,6 +580,20 @@ class _ChannelMembersScreenState extends ConsumerState<ChannelMembersScreen> {
                   color: palette.negative,
                   onTap: _busy ? null : () => _confirmBan(m),
                 ),
+                _ActionChip(
+                  icon: Icons.person_remove_alt_1_rounded,
+                  label: 'Remove',
+                  color: palette.negative,
+                  onTap: _busy ? null : () => _confirmRemove(m),
+                ),
+                if (me?.role == ChannelRole.owner &&
+                    m.role != ChannelRole.owner)
+                  _ActionChip(
+                    icon: Icons.workspace_premium_rounded,
+                    label: 'Make owner',
+                    color: palette.brand,
+                    onTap: _busy ? null : () => _confirmTransferOwnership(m),
+                  ),
               ],
             ),
           ],
@@ -799,17 +879,22 @@ class ChannelRolesScreen extends ConsumerWidget {
   }
 }
 
-/// Channel Permissions — per-role permission toggles with role group tabs.
-class ChannelPermissionsScreen extends StatefulWidget {
-  const ChannelPermissionsScreen({super.key});
+/// Channel Permissions — per-role permission toggles persisted in Firestore.
+class ChannelPermissionsScreen extends ConsumerStatefulWidget {
+  const ChannelPermissionsScreen({super.key, this.channelId = ''});
+
+  final String channelId;
 
   @override
-  State<ChannelPermissionsScreen> createState() =>
+  ConsumerState<ChannelPermissionsScreen> createState() =>
       _ChannelPermissionsScreenState();
 }
 
-class _ChannelPermissionsScreenState extends State<ChannelPermissionsScreen> {
+class _ChannelPermissionsScreenState
+    extends ConsumerState<ChannelPermissionsScreen> {
   String _roleGroup = 'Subscriber';
+  bool _hydrated = false;
+  bool _saving = false;
 
   final Map<String, Map<String, bool>> _perms = {
     'Subscriber': {
@@ -856,107 +941,159 @@ class _ChannelPermissionsScreenState extends State<ChannelPermissionsScreen> {
     'Manage members': 'Can manage members and roles',
   };
 
+  void _hydrateFromDoc(Map<String, dynamic> doc) {
+    if (_hydrated) return;
+    _hydrated = true;
+    final rawPerms = doc['permissions'];
+    if (rawPerms is Map) {
+      for (final role in ['Subscriber', 'Moderator', 'Administrator']) {
+        final roleData = rawPerms[role];
+        if (roleData is Map) {
+          for (final entry in roleData.entries) {
+            if (entry.value is bool && _perms[role]!.containsKey(entry.key)) {
+              _perms[role]![entry.key as String] = entry.value as bool;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  Future<void> _save() async {
+    if (_saving || widget.channelId.isEmpty) return;
+    final perms = _perms[_roleGroup];
+    if (perms == null || perms.isEmpty) return;
+    setState(() => _saving = true);
+    try {
+      await ref
+          .read(channelRepositoryProvider)
+          .management
+          .updateRolePermissions(
+            channelId: widget.channelId,
+            role: _roleGroup,
+            permissions: Map<String, bool>.from(perms),
+          );
+      if (!mounted) return;
+      _snack(context, '$_roleGroup permissions saved');
+      Navigator.of(context).maybePop();
+    } catch (error) {
+      if (mounted) _snack(context, 'Could not save permissions: $error');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final perms = _perms[_roleGroup] ?? {};
-    return Pk.page(
-      context: context,
-      title: 'Channel Permissions',
-      children: [
-        Text(
-          'Manage what each role can do in this channel. You can customize permissions for Subscribers, Moderators and Administrators.',
-          style: TextStyle(
-            color: context.palette.textSecondary,
-            fontSize: 12,
-            height: 1.5,
-          ),
-        ),
-        const SizedBox(height: 14),
-        ChoiceChips(
-          options: const [
-            'Subscriber',
-            'Moderator',
-            'Administrator',
-            'Settings',
-          ],
-          selected: _roleGroup,
-          onSelected: (v) => setState(() => _roleGroup = v),
-        ),
-        const SizedBox(height: 12),
-        if (_roleGroup == 'Settings')
-          const InfoNote(
-            text:
-                'Permission settings are locked for the Settings group. Choose a role group to customize its permissions.',
-            icon: Icons.lock_rounded,
-          )
-        else ...[
-          PkCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  _roleGroup == 'Subscriber'
-                      ? 'Default role for new members.'
-                      : _roleGroup == 'Moderator'
-                      ? 'Help keep the community safe and active.'
-                      : 'Full control over the channel.',
-                  style: TextStyle(
-                    color: context.palette.textSecondary,
-                    fontSize: 11.5,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                ...perms.entries.map(
-                  (e) => Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                e.key,
-                                style: TextStyle(
-                                  color: context.palette.textPrimary,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              Text(
-                                _descriptions[e.key] ?? '',
-                                style: TextStyle(
-                                  color: context.palette.textSecondary,
-                                  fontSize: 10.5,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Switch(
-                          value: e.value,
-                          activeThumbColor: context.palette.onBrand,
-                          activeTrackColor: Pk.violet,
-                          onChanged: (v) => setState(() => perms[e.key] = v),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
+    return StreamBuilder<Map<String, dynamic>>(
+      stream: ref
+          .read(channelRepositoryProvider)
+          .management
+          .streamChannelDoc(widget.channelId),
+      builder: (context, snapshot) {
+        if (snapshot.hasData) {
+          _hydrateFromDoc(snapshot.data!);
+        }
+        final perms = _perms[_roleGroup] ?? {};
+        return Pk.page(
+          context: context,
+          title: 'Channel Permissions',
+          children: [
+            Text(
+              'Manage what each role can do in this channel. You can customize permissions for Subscribers, Moderators and Administrators.',
+              style: TextStyle(
+                color: context.palette.textSecondary,
+                fontSize: 12,
+                height: 1.5,
+              ),
             ),
-          ),
-          const SizedBox(height: 16),
-          PrimaryButton(
-            label: 'Save Permissions',
-            icon: Icons.check_rounded,
-            onPressed: () {
-              _snack(context, '$_roleGroup permissions saved');
-              Navigator.of(context).maybePop();
-            },
-          ),
-        ],
-      ],
+            const SizedBox(height: 14),
+            ChoiceChips(
+              options: const [
+                'Subscriber',
+                'Moderator',
+                'Administrator',
+                'Settings',
+              ],
+              selected: _roleGroup,
+              onSelected: (v) => setState(() => _roleGroup = v),
+            ),
+            const SizedBox(height: 12),
+            if (_roleGroup == 'Settings')
+              const InfoNote(
+                text:
+                    'Permission settings are locked for the Settings group. Choose a role group to customize its permissions.',
+                icon: Icons.lock_rounded,
+              )
+            else ...[
+              PkCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _roleGroup == 'Subscriber'
+                          ? 'Default role for new members.'
+                          : _roleGroup == 'Moderator'
+                          ? 'Help keep the community safe and active.'
+                          : 'Full control over the channel.',
+                      style: TextStyle(
+                        color: context.palette.textSecondary,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    ...perms.entries.map(
+                      (e) => Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    e.key,
+                                    style: TextStyle(
+                                      color: context.palette.textPrimary,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  Text(
+                                    _descriptions[e.key] ?? '',
+                                    style: TextStyle(
+                                      color: context.palette.textSecondary,
+                                      fontSize: 10.5,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Switch(
+                              value: e.value,
+                              activeThumbColor: context.palette.onBrand,
+                              activeTrackColor: Pk.violet,
+                              onChanged: _saving
+                                  ? null
+                                  : (v) => setState(() => perms[e.key] = v),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              PrimaryButton(
+                label: _saving ? 'Saving…' : 'Save Permissions',
+                icon: Icons.check_rounded,
+                onPressed: _saving ? null : _save,
+              ),
+            ],
+          ],
+        );
+      },
     );
   }
 }

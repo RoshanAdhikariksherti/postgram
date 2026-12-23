@@ -6,6 +6,8 @@ import 'package:postgram/core/widgets/responsive_layout.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 import 'package:postgram/features/followers/repositories/follow_repository.dart';
 import 'package:postgram/features/reels/models/reel_model.dart';
+import 'package:postgram/features/reels/models/reel_sound_model.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:postgram/features/reels/providers/reel_providers.dart';
 import 'package:video_player/video_player.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
@@ -40,28 +42,21 @@ class _ReelViewerScreenState extends ConsumerState<ReelViewerScreen> {
     return '$n';
   }
 
-  Future<void> _toggleFollow(ReelModel reel) async {
+  Future<void> _toggleFollow(ReelModel reel, bool currentlyFollowing) async {
     final uid = reel.creatorId;
-    if (_followBusy || uid.isEmpty) return;
+    final currentUid = ref.read(authRepositoryProvider).currentUser?.uid ?? '';
+    if (_followBusy || uid.isEmpty || currentUid.isEmpty) return;
     setState(() => _followBusy = true);
     try {
-      final auth = ref.read(authRepositoryProvider);
       final repo = ref.read(followRepositoryProvider);
-      final isPrivate = reel.creator?.isPrivate ?? false;
-      await repo.followUser(
-        currentUid: auth.currentUser?.uid ?? '',
-        targetUid: uid,
-        isTargetPrivate: isPrivate,
-      );
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              isPrivate
-                  ? 'Follow request sent to ${reel.creator?.displayNameOrUsername ?? uid}.'
-                  : 'Following ${reel.creator?.displayNameOrUsername ?? uid}.',
-            ),
-          ),
+      if (currentlyFollowing) {
+        await repo.unfollowUser(currentUid: currentUid, targetUid: uid);
+      } else {
+        final isPrivate = reel.creator?.isPrivate ?? false;
+        await repo.followUser(
+          currentUid: currentUid,
+          targetUid: uid,
+          isTargetPrivate: isPrivate,
         );
       }
     } catch (_) {
@@ -145,7 +140,8 @@ class _ReelViewerScreenState extends ConsumerState<ReelViewerScreen> {
             return _ReelBody(
               reel: reel,
               fmt: _fmt,
-              onFollow: () => _toggleFollow(reel),
+              onFollow: (currentlyFollowing) =>
+                  _toggleFollow(reel, currentlyFollowing),
               onComment: () => _openComments(reel),
             );
           },
@@ -222,10 +218,22 @@ class _ReelViewerScreenState extends ConsumerState<ReelViewerScreen> {
   }
 }
 
+final _reelViewerFollowingProvider = StreamProvider.autoDispose
+    .family<bool, ({String currentUid, String targetUid})>((ref, key) {
+  if (key.currentUid.isEmpty ||
+      key.targetUid.isEmpty ||
+      key.currentUid == key.targetUid) {
+    return Stream.value(false);
+  }
+  return ref
+      .watch(followRepositoryProvider)
+      .isFollowingStream(key.currentUid, key.targetUid);
+});
+
 class _ReelBody extends ConsumerWidget {
   final ReelModel reel;
   final String Function(int) fmt;
-  final VoidCallback onFollow;
+  final void Function(bool currentlyFollowing) onFollow;
   final VoidCallback onComment;
 
   const _ReelBody({
@@ -240,6 +248,13 @@ class _ReelBody extends ConsumerWidget {
     final myUid = ref.watch(authRepositoryProvider).currentUser?.uid;
     final isMine = myUid == reel.creatorId;
     final related = ref.watch(relatedReelsProvider(reel.id));
+    // Live bookmark state from reel_saves — the same source the reels feed and
+    // bookmarks screen use, so the save button stays in sync in real time.
+    final liveSavedIds =
+        ref.watch(savedReelIdsProvider).valueOrNull ?? const <String>{};
+    final isSaved = liveSavedIds.isEmpty
+        ? reel.isSaved
+        : liveSavedIds.contains(reel.id);
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
@@ -263,11 +278,17 @@ class _ReelBody extends ConsumerWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Video Thumbnail / Player Preview
+                // Video Thumbnail / Player Preview (side-by-side for duets)
                 _ReelHeroVideo(
                   url: reel.videoUrl,
                   thumbnailUrl: reel.thumbnailUrl ?? reel.coverImageUrl,
                   fallbackDuration: reel.duration,
+                  duetSourceUrl: reel.isDuet
+                      ? ref
+                            .watch(duetSourceReelProvider(reel.duetOfReelId!))
+                            .valueOrNull
+                            ?.videoUrl
+                      : null,
                 ),
 
                 // Creator Info & Caption Details
@@ -328,27 +349,49 @@ class _ReelBody extends ConsumerWidget {
                               ],
                             ),
                           ),
-                          if (!isMine)
-                            GestureDetector(
-                              onTap: onFollow,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 16,
-                                  vertical: 6,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: context.palette.brand,
-                                  borderRadius: BorderRadius.circular(16),
-                                ),
-                                child: const Text(
-                                  'Follow',
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.bold,
+                          if (!isMine && myUid != null)
+                            Builder(
+                              builder: (context) {
+                                final isFollowing = ref
+                                        .watch(
+                                          _reelViewerFollowingProvider((
+                                            currentUid: myUid,
+                                            targetUid: reel.creatorId,
+                                          )),
+                                        )
+                                        .valueOrNull ??
+                                    false;
+                                return GestureDetector(
+                                  onTap: () => onFollow(isFollowing),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 16,
+                                      vertical: 6,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: isFollowing
+                                          ? context.palette.surface
+                                          : context.palette.brand,
+                                      borderRadius: BorderRadius.circular(16),
+                                      border: isFollowing
+                                          ? Border.all(
+                                              color: context.palette.border,
+                                            )
+                                          : null,
+                                    ),
+                                    child: Text(
+                                      isFollowing ? 'Following' : 'Follow',
+                                      style: TextStyle(
+                                        color: isFollowing
+                                            ? context.palette.textPrimary
+                                            : Colors.white,
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
                                   ),
-                                ),
-                              ),
+                                );
+                              },
                             ),
                         ],
                       ),
@@ -409,21 +452,33 @@ class _ReelBody extends ConsumerWidget {
                             icon: Icons.share_outlined,
                             color: context.palette.textMuted,
                             label: fmt(reel.shares),
-                            onTap: () {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text(
-                                    'External reel sharing is unavailable right now.',
+                            onTap: () async {
+                              final url =
+                                  'https://postgram.app/reels/${Uri.encodeComponent(reel.id)}';
+                              final shareText = reel.caption.trim().isEmpty
+                                  ? 'Watch this reel on Postgram:\n$url'
+                                  : '${reel.caption.trim()}\n\n$url';
+                              try {
+                                await SharePlus.instance.share(
+                                  ShareParams(
+                                    text: shareText,
+                                    title: 'Share reel',
                                   ),
-                                ),
-                              );
+                                );
+                              } catch (_) {
+                                // Share sheet unavailable; still count intent.
+                              }
+                              await ref
+                                  .read(reelRepositoryProvider)
+                                  .incrementShareCount(reel.id);
+                              ref.invalidate(reelByIdProvider(reel.id));
                             },
                           ),
                           _StatButton(
-                            icon: reel.isSaved
+                            icon: isSaved
                                 ? Icons.bookmark
                                 : Icons.bookmark_border,
-                            color: reel.isSaved
+                            color: isSaved
                                 ? context.palette.brand
                                 : context.palette.textMuted,
                             label: fmt(reel.saves),
@@ -441,15 +496,23 @@ class _ReelBody extends ConsumerWidget {
 
                       // Audio Track Card Tile
                       if (reel.musicName != null && reel.musicName!.isNotEmpty)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                          decoration: BoxDecoration(
-                            color: context.palette.subtle,
-                            borderRadius: BorderRadius.circular(14),
-                          ),
+                        GestureDetector(
+                          onTap: () {
+                            final sound = ReelSound.fromReel(reel);
+                            context.push(
+                              '/reels/sound/${Uri.encodeComponent(sound.id)}',
+                              extra: sound,
+                            );
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: context.palette.subtle,
+                              borderRadius: BorderRadius.circular(14),
+                            ),
                           child: Row(
                             children: [
                               ClipRRect(
@@ -496,15 +559,14 @@ class _ReelBody extends ConsumerWidget {
                                   ],
                                 ),
                               ),
-                              Text(
-                                'Preview unavailable',
-                                style: TextStyle(
-                                  color: context.palette.textMuted,
-                                  fontSize: 10,
-                                ),
+                              Icon(
+                                Icons.chevron_right_rounded,
+                                color: context.palette.textMuted,
+                                size: 20,
                               ),
                             ],
                           ),
+                        ),
                         ),
                     ],
                   ),
@@ -684,11 +746,15 @@ class _ReelHeroVideo extends StatefulWidget {
     required this.url,
     required this.fallbackDuration,
     this.thumbnailUrl,
+    this.duetSourceUrl,
   });
 
   final String url;
   final String? thumbnailUrl;
   final int fallbackDuration;
+
+  /// Duet: video URL of the source reel rendered side-by-side with this one.
+  final String? duetSourceUrl;
 
   @override
   State<_ReelHeroVideo> createState() => _ReelHeroVideoState();
@@ -699,10 +765,14 @@ class _ReelHeroVideoState extends State<_ReelHeroVideo> {
   int _requestId = 0;
   bool _failed = false;
 
+  /// Duet source controller (left pane of a TikTok-style duet layout).
+  VideoPlayerController? _duetSourceController;
+
   @override
   void initState() {
     super.initState();
     _initialize();
+    _syncDuetSource();
   }
 
   @override
@@ -714,13 +784,50 @@ class _ReelHeroVideoState extends State<_ReelHeroVideo> {
       _failed = false;
       _initialize();
     }
+    if (oldWidget.duetSourceUrl != widget.duetSourceUrl) {
+      _syncDuetSource();
+    }
   }
 
   @override
   void dispose() {
     _requestId++;
     _controller?.dispose();
+    _duetSourceController?.dispose();
     super.dispose();
+  }
+
+  Future<void> _syncDuetSource() async {
+    final url = widget.duetSourceUrl?.trim() ?? '';
+    if (url.isEmpty) {
+      final old = _duetSourceController;
+      _duetSourceController = null;
+      await old?.dispose();
+      if (mounted) setState(() {});
+      return;
+    }
+    final requestId = _requestId;
+    final old = _duetSourceController;
+    _duetSourceController = null;
+    await old?.dispose();
+    try {
+      final controller = VideoPlayerController.networkUrl(Uri.parse(url));
+      await controller.initialize();
+      await controller.setLooping(true);
+      await controller.setVolume(1);
+      if (!mounted || requestId != _requestId) {
+        await controller.dispose();
+        return;
+      }
+      // Only auto-play alongside the main video when it is already playing.
+      if (_controller?.value.isPlaying ?? false) {
+        await controller.play();
+      }
+      _duetSourceController = controller;
+      setState(() {});
+    } catch (_) {
+      // Fall back to the solo layout.
+    }
   }
 
   Future<void> _initialize() async {
@@ -749,10 +856,46 @@ class _ReelHeroVideoState extends State<_ReelHeroVideo> {
     if (controller == null || !controller.value.isInitialized) return;
     if (controller.value.isPlaying) {
       await controller.pause();
+      await _duetSourceController?.pause();
     } else {
       await controller.play();
+      await _duetSourceController?.play();
     }
     if (mounted) setState(() {});
+  }
+
+  /// Full-bleed solo video, or the side-by-side duet layout (source left).
+  Widget _videoStage(VideoPlayerController controller) {
+    Widget solo = FittedBox(
+      fit: BoxFit.cover,
+      child: SizedBox(
+        width: controller.value.size.width,
+        height: controller.value.size.height,
+        child: VideoPlayer(controller),
+      ),
+    );
+    final duetController = _duetSourceController;
+    if (duetController == null || !duetController.value.isInitialized) {
+      return solo;
+    }
+    return Row(
+      children: [
+        Expanded(
+          child: FittedBox(
+            fit: BoxFit.cover,
+            clipBehavior: Clip.hardEdge,
+            child: SizedBox(
+              width: duetController.value.size.width,
+              height: duetController.value.size.height,
+              child: VideoPlayer(duetController),
+            ),
+          ),
+        ),
+        Expanded(
+          child: Padding(padding: const EdgeInsets.only(left: 2), child: solo),
+        ),
+      ],
+    );
   }
 
   Future<void> _retry() async {
@@ -770,14 +913,7 @@ class _ReelHeroVideoState extends State<_ReelHeroVideo> {
         ? controller!.value.duration.inSeconds
         : widget.fallbackDuration;
     final video = ready
-        ? FittedBox(
-            fit: BoxFit.cover,
-            child: SizedBox(
-              width: controller!.value.size.width,
-              height: controller.value.size.height,
-              child: VideoPlayer(controller),
-            ),
-          )
+        ? _videoStage(controller!)
         : widget.thumbnailUrl?.isNotEmpty == true
         ? Image.network(
             widget.thumbnailUrl!,

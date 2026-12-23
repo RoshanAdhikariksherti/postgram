@@ -106,14 +106,6 @@ class _ChooseUsernameScreenState extends ConsumerState<ChooseUsernameScreen> {
     }
   }
 
-  void _showError(String message) {
-    if (!mounted) return;
-    setState(() => _errorMessage = message);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), backgroundColor: context.palette.negative),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(usernameControllerProvider);

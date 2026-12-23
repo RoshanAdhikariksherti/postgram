@@ -40,6 +40,8 @@ class AvatarWidget extends StatelessWidget {
           width: radius * 2,
           height: radius * 2,
           fit: BoxFit.cover,
+          // Avatars render tiny; decoding full-res photos is wasted work.
+          memCacheWidth: (radius * 2 * 3).round(),
           placeholder: (context, url) => _buildFallback(context, initials),
           errorWidget: (context, url, error) => _buildFallback(context, initials),
         ),

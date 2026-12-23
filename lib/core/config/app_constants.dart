@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 class AppConstants {
   static const String appName = 'POSTGRAM';
   static const String appVersion = '1.0.0';
@@ -5,7 +7,7 @@ class AppConstants {
   // Set these at build time to infrastructure operated by the deployment.
   static const String defaultSignalingUrl = String.fromEnvironment(
       'SIGNALING_URL',
-      defaultValue: 'http://localhost:3000');
+      defaultValue: '');
   /// Base URL of the Postgram REST backend (backend/ folder): GIF search and
   /// link previews. Build with --dart-define=POSTGRAM_API_URL=https://...
   static const String postgramApiUrl = String.fromEnvironment(
@@ -16,18 +18,55 @@ class AppConstants {
   static const String turnUsername = String.fromEnvironment('TURN_USERNAME');
   static const String turnCredential =
       String.fromEnvironment('TURN_CREDENTIAL');
+  /// Explicit opt-in required to allow public fallback TURN relays in release
+  /// builds. Production deployments must configure TURN_URL or fetch ephemeral
+  /// credentials from /api/turn/credentials on the signaling server.
+  static const bool allowPublicTurnFallback = bool.fromEnvironment(
+      'ALLOW_PUBLIC_TURN_FALLBACK',
+      defaultValue: false);
   /// A public STUN server keeps direct peer connections working across
-  /// networks when no deployment-specific STUN is configured; TURN stays opt-in.
+  /// networks when no deployment-specific STUN is configured.
   static const String _fallbackStunUrl = 'stun:stun.l.google.com:19302';
 
-  static List<Map<String, String>> get defaultIceServers => [
+  /// Free public TURN relay (Open Relay Project, metered TURN) used only in
+  /// debug/dev builds (or when ALLOW_PUBLIC_TURN_FALLBACK=true is passed).
+  /// Never relied upon silently in production release builds.
+  static const String _fallbackTurnUrl = 'turn:openrelay.metered.ca:80';
+  static const String _fallbackTurnUrlAlt = 'turn:openrelay.metered.ca:443';
+  static const String _fallbackTurnUsername = 'openrelayproject';
+  static const String _fallbackTurnCredential = 'openrelayproject';
+
+  static bool get _shouldUsePublicTurnFallback =>
+      !kReleaseMode || allowPublicTurnFallback;
+
+  static List<Map<String, dynamic>> get defaultIceServers => [
         {'urls': stunUrl.isNotEmpty ? stunUrl : _fallbackStunUrl},
+        if (stunUrl.isEmpty) {'urls': 'stun:stun1.l.google.com:19302'},
+        if (stunUrl.isEmpty) {'urls': 'stun:stun2.l.google.com:19302'},
+        // Deployment-configured TURN (prefer ephemeral creds via TurnCredentialsService).
         if (turnUrl.isNotEmpty)
           {
             'urls': turnUrl,
             'username': turnUsername,
             'credential': turnCredential,
           },
+        if (turnUrl.isEmpty && _shouldUsePublicTurnFallback) ...[
+          {
+            'urls': _fallbackTurnUrl,
+            'username': _fallbackTurnUsername,
+            'credential': _fallbackTurnCredential,
+          },
+          {
+            'urls': _fallbackTurnUrlAlt,
+            'username': _fallbackTurnUsername,
+            'credential': _fallbackTurnCredential,
+          },
+          {
+            'urls': 'turn:openrelay.metered.ca:443?transport=tcp',
+            'username': _fallbackTurnUsername,
+            'credential': _fallbackTurnCredential,
+          },
+        ],
       ];
 
   // Pagination limits
@@ -58,7 +97,6 @@ class AppConstants {
   static const String blocksCollection = 'blocks';
   static const String reportsCollection = 'reports';
   static const String likesCollection = 'likes';
-  static const String pollVotesCollection = 'poll_votes';
 
   // ── Test / demo account ──────────────────────────────────────────────────
   // Used by the debug-only "Use test account" button on the login screen and

@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
+import 'package:uuid/uuid.dart';
 import 'package:postgram/core/config/app_constants.dart';
 import 'package:postgram/features/creator/repositories/creator_stats_ledger.dart';
 import 'package:postgram/features/live/models/live_stream_model.dart';
@@ -36,12 +38,20 @@ class LiveViewer {
 /// presence counters and live chat messages.
 class LiveStreamRepository {
   final FirebaseFirestore _firestore;
+  final FirebaseFunctions? _functionsOverride;
 
-  LiveStreamRepository(this._firestore);
+  LiveStreamRepository(this._firestore, {FirebaseFunctions? functions})
+      : _functionsOverride = functions;
+
+  FirebaseFunctions get _functions =>
+      _functionsOverride ?? FirebaseFunctions.instance;
 
   static const String _streamsCollection = 'live_streams';
   static const String _chatSubcollection = 'chat';
+  static const String _chatRateSubcollection = 'chat_rate';
   static const String _giftsSubcollection = 'gifts';
+  static const int maxChatMessageLength = 500;
+  static const Uuid _uuid = Uuid();
 
   CollectionReference<Map<String, dynamic>> get _streams =>
       _firestore.collection(_streamsCollection);
@@ -231,42 +241,24 @@ class LiveStreamRepository {
     });
   }
 
-  /// Keep the highest concurrent viewer count for the stream summary.
-  Future<void> updatePeakViewers(String streamId, int viewers) async {
-    final ref = _streams.doc(streamId);
-    await _firestore.runTransaction((tx) async {
-      final doc = await tx.get(ref);
-      final current = (doc.data()?['peakViewers'] as int?) ?? 0;
-      if (viewers > current) {
-        tx.update(ref, {'peakViewers': viewers});
-      }
-    });
-  }
+  /// Peak viewer tracking is now server-authoritative inside the
+  /// `joinLiveStream` Cloud Function so clients cannot inflate popularity
+  /// metrics. Kept as a no-op for source compatibility.
+  Future<void> updatePeakViewers(String streamId, int viewers) async {}
 
   Future<void> deleteStream(String streamId) async {
-    // Archive the stream's viewer totals and gift events/points to the
-    // lifetime ledger BEFORE the doc (and its gifts subcollection) is gone.
+    // Archive the stream's final viewer count and deleted-live counter to the
+    // lifetime ledger BEFORE the doc is deleted. Gift events/points are now
+    // credited atomically by the `sendLiveGift` Cloud Function, so they are
+    // intentionally NOT re-added here to prevent double counting.
     final snap = await _streams.doc(streamId).get();
     if (snap.exists) {
       final data = snap.data() ?? const <String, dynamic>{};
       final hostUid = (data['hostUid'] ?? '').toString();
       if (hostUid.isNotEmpty) {
-        var giftEvents = 0;
-        var giftPoints = 0;
-        try {
-          final gifts = await _streams.doc(streamId).collection('gifts').get();
-          for (final gift in gifts.docs) {
-            giftEvents += 1;
-            giftPoints += (gift.data()['points'] as num?)?.toInt() ?? 0;
-          }
-        } catch (e) {
-          debugPrint('deleteStream: gift archive skipped: $e');
-        }
         await CreatorStatsLedger.ref(_firestore, hostUid).set(
           CreatorStatsLedger.liveIncrements(
             viewers: (data['viewerCount'] as num?)?.toInt() ?? 0,
-            giftEvents: giftEvents,
-            giftPoints: giftPoints,
           ),
           SetOptions(merge: true),
         );
@@ -489,20 +481,21 @@ class LiveStreamRepository {
   // VIEWERS
   // ===========================================================================
 
-  /// Join: bump the viewer count atomically.
+  /// Join: register the authenticated viewer session server-side so
+  /// viewerCount and peakViewers are accurate, idempotent, and tamper-proof.
   Future<void> joinStream(String streamId) async {
-    await _streams.doc(streamId).update({
-      'viewerCount': FieldValue.increment(1),
+    if (streamId.isEmpty) return;
+    await _functions.httpsCallable('joinLiveStream').call<Map<String, dynamic>>({
+      'streamId': streamId,
     });
   }
 
-  /// Leave: bump the viewer count down (floored at 0 by callers' logic).
+  /// Leave: deregister the authenticated viewer session server-side
+  /// (idempotent, floored at 0, never lowers peakViewers).
   Future<void> leaveStream(String streamId) async {
-    final ref = _streams.doc(streamId);
-    await _firestore.runTransaction((tx) async {
-      final doc = await tx.get(ref);
-      final current = (doc.data()?['viewerCount'] as int?) ?? 0;
-      tx.update(ref, {'viewerCount': current > 0 ? current - 1 : 0});
+    if (streamId.isEmpty) return;
+    await _functions.httpsCallable('leaveLiveStream').call<Map<String, dynamic>>({
+      'streamId': streamId,
     });
   }
 
@@ -510,7 +503,8 @@ class LiveStreamRepository {
   // LIVE CHAT
   // ===========================================================================
 
-  /// Post a chat message into the stream's chat subcollection.
+  /// Post a chat message into the stream's chat subcollection atomically with
+  /// the sender's per-stream rate-limit timestamp.
   Future<void> sendChatMessage({
     required String streamId,
     required String userId,
@@ -519,14 +513,41 @@ class LiveStreamRepository {
     required String text,
     String kind = 'message',
   }) async {
-    await _streams.doc(streamId).collection(_chatSubcollection).add({
+    final trimmedText = text.trim();
+    if (trimmedText.isEmpty) {
+      throw ArgumentError('Chat message cannot be empty.');
+    }
+    if (trimmedText.length > maxChatMessageLength) {
+      throw ArgumentError(
+        'Chat message exceeds $maxChatMessageLength characters.',
+      );
+    }
+    if (kind != 'message' && kind != 'emoji' && kind != 'follow') {
+      throw ArgumentError('Unsupported chat message kind: $kind');
+    }
+    final safeUsername = username.trim();
+    if (safeUsername.isEmpty) {
+      throw ArgumentError('Chat username cannot be empty.');
+    }
+
+    final streamRef = _streams.doc(streamId);
+    final msgRef = streamRef.collection(_chatSubcollection).doc();
+    final rateRef = streamRef.collection(_chatRateSubcollection).doc(userId);
+    final batch = _firestore.batch();
+    batch.set(msgRef, {
       'userId': userId,
-      'username': username,
+      'username': safeUsername.length > 64
+          ? safeUsername.substring(0, 64)
+          : safeUsername,
       'photoUrl': photoUrl,
-      'text': text,
+      'text': trimmedText,
       'kind': kind,
       'sentAt': FieldValue.serverTimestamp(),
     });
+    batch.set(rateRef, {
+      'lastMessageAt': FieldValue.serverTimestamp(),
+    });
+    await batch.commit();
   }
 
   /// Real-time chat feed for a stream.
@@ -596,43 +617,32 @@ class LiveStreamRepository {
         });
   }
 
-  /// Send a gift to everyone watching. The gift event and chat notice are
-  /// committed together so viewers never see one without the other.
-  Future<void> sendGift({
+  /// Send a gift via the trusted `sendLiveGift` Cloud Function.
+  ///
+  /// The backend validates [giftId] against the authoritative catalog, verifies
+  /// stream eligibility and sender wallet balance, debits the sender wallet,
+  /// credits creator earnings, and writes the immutable gift + chat fan-out
+  /// documents atomically with idempotency protection.
+  Future<Map<String, dynamic>> sendGift({
     required String streamId,
-    required String userId,
-    required String username,
-    String? photoUrl,
-    required String giftName,
-    required String emoji,
-    required int points,
+    required String giftId,
+    String? idempotencyKey,
   }) async {
-    if (userId.isEmpty) throw StateError('Sign in to send a live gift.');
-    final stream = _streams.doc(streamId);
-    final gift = stream.collection(_giftsSubcollection).doc();
-    final chat = stream.collection(_chatSubcollection).doc();
-    // Use the server clock so every client (host + viewers) agrees on the same
-    // absolute instant. A client-generated local timestamp breaks the burst
-    // visibility window across devices/timezones and the gift never shows.
-    final batch = _firestore.batch();
-    batch.set(gift, {
-      'userId': userId,
-      'username': username,
-      'photoUrl': photoUrl,
-      'name': giftName,
-      'emoji': emoji,
-      'points': points,
-      'sentAt': FieldValue.serverTimestamp(),
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      throw StateError('Sign in to send a live gift.');
+    }
+    final key = (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+        ? idempotencyKey.trim()
+        : _uuid.v4();
+    final result = await _functions
+        .httpsCallable('sendLiveGift')
+        .call<Map<String, dynamic>>({
+      'streamId': streamId,
+      'giftId': giftId,
+      'idempotencyKey': key,
     });
-    batch.set(chat, {
-      'userId': userId,
-      'username': username,
-      'photoUrl': photoUrl,
-      'text': 'sent $emoji $giftName ($points points)',
-      'kind': 'gift',
-      'sentAt': FieldValue.serverTimestamp(),
-    });
-    await batch.commit();
+    return Map<String, dynamic>.from(result.data);
   }
 
   /// Recent live gifts used for the shared animation and gift counter.

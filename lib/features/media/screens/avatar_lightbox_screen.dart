@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
+import 'package:http/http.dart' as http;
 import 'package:postgram/core/theme/design_tokens.dart';
+import 'package:share_plus/share_plus.dart';
 
 /// Full-screen profile-photo viewer matching UIUX `a (73).png`.
 class AvatarLightboxScreen extends StatefulWidget {
@@ -26,6 +28,46 @@ class AvatarLightboxScreen extends StatefulWidget {
 
 class _AvatarLightboxScreenState extends State<AvatarLightboxScreen> {
   double _scale = 1.0;
+  bool _saving = false;
+
+  Future<void> _savePhoto() async {
+    final url = widget.imageUrl?.trim();
+    if (url == null || url.isEmpty || _saving) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No profile photo available to save.')),
+        );
+      }
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      final resp = await http.get(Uri.parse(url));
+      if (resp.statusCode != 200 || resp.bodyBytes.isEmpty) {
+        throw Exception('HTTP ${resp.statusCode}');
+      }
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [
+            XFile.fromData(
+              resp.bodyBytes,
+              mimeType: 'image/jpeg',
+              name: 'postgram_avatar.jpg',
+            ),
+          ],
+          text: widget.userName.isNotEmpty ? widget.userName : null,
+        ),
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not save photo: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
 
   Future<void> _copyPhotoLink() async {
     final url = widget.imageUrl;
@@ -44,6 +86,11 @@ class _AvatarLightboxScreenState extends State<AvatarLightboxScreen> {
   Widget build(BuildContext context) {
     final hasPhoto = widget.imageUrl?.trim().isNotEmpty == true;
     final handle = widget.userHandle.replaceFirst(RegExp(r'^@'), '');
+    // Responsive avatar size: cap at 280 but shrink on short viewports so the
+    // fixed image never overflows the Column between the Spacers.
+    final imgSize = MediaQuery.sizeOf(context).height * 0.36 < 280
+        ? MediaQuery.sizeOf(context).height * 0.36
+        : 280.0;
     return Scaffold(
       backgroundColor: const Color(0xFF0F0E17),
       body: SafeArea(
@@ -74,6 +121,8 @@ class _AvatarLightboxScreenState extends State<AvatarLightboxScreen> {
                       ),
                       if (handle.isNotEmpty)
                         Text('@$handle',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                                 color: context.palette.textMuted, fontSize: 13)),
                     ]),
@@ -98,8 +147,8 @@ class _AvatarLightboxScreenState extends State<AvatarLightboxScreen> {
                 scale: _scale,
                 duration: const Duration(milliseconds: 240),
                 child: Container(
-                  width: 280,
-                  height: 280,
+                  width: imgSize,
+                  height: imgSize,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     border:
@@ -167,20 +216,16 @@ class _AvatarLightboxScreenState extends State<AvatarLightboxScreen> {
                 label: 'Zoom',
                 onTap: () => setState(() => _scale = _scale == 1.0 ? 1.5 : 1.0),
               ),
-              const SizedBox(width: 40),
+              const SizedBox(width: 24),
               _actionButton(
                   icon: Icons.share_outlined,
                   label: 'Share',
                   onTap: _copyPhotoLink),
-              const SizedBox(width: 40),
+              const SizedBox(width: 24),
               _actionButton(
                 icon: Icons.download_rounded,
-                label: 'Save',
-                onTap: () => ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                      content: Text(
-                          'Saving a profile photo to the device is not supported yet.')),
-                ),
+                label: _saving ? 'Saving…' : 'Save',
+                onTap: _savePhoto,
               ),
             ]),
           ),

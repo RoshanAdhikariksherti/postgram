@@ -63,7 +63,8 @@ class _ReelPlayerWidgetState extends State<ReelPlayerWidget> {
 
   Future<void> _initializeVideoPlayer() async {
     try {
-      _videoController = VideoPlayerController.networkUrl(widget.reel.videoUrl);
+      _videoController =
+          VideoPlayerController.networkUrl(Uri.parse(widget.reel.videoUrl));
       await _videoController.initialize();
 
       if (widget.isPlaying) {

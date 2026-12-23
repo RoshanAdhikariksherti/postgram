@@ -172,7 +172,6 @@ class _CrosscheckUI105State extends State<CrosscheckUI105> {
                         child: Column(
                           children: [
                             ..._nearbyLocations.map((item) {
-                              final isSelected = _selectedLocation == item['name'];
                               return RadioListTile<String>(
                                 value: item['name']!,
                                 activeColor: context.palette.brand,

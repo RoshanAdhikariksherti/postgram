@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:postgram/core/utils/constants.dart' hide AppColors;
 import 'package:postgram/features/authentication/widgets/auth_ui.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 
@@ -10,7 +12,7 @@ class OnboardingScreen1 extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFFBFBFE),
+      backgroundColor: context.palette.background,
       body: SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) {
@@ -26,19 +28,24 @@ class OnboardingScreen1 extends StatelessWidget {
                   Stack(
                     alignment: Alignment.center,
                     children: [
-                      const Text(
+                      Text(
                         'Postgram',
                         style: TextStyle(
                           fontSize: 20,
                           fontWeight: FontWeight.w800,
                           letterSpacing: -0.4,
-                          color: Color(0xFF1E1B4B),
+                          color: context.palette.textPrimary,
                         ),
                       ),
                       Align(
                         alignment: Alignment.centerRight,
                         child: TextButton(
-                          onPressed: () => context.go('/login'),
+                          onPressed: () async {
+                            final prefs = await SharedPreferences.getInstance();
+                            await prefs.setBool(
+                                AppConstants.prefsOnboardingKey, true);
+                            if (context.mounted) context.go('/login');
+                          },
                           style: TextButton.styleFrom(
                             foregroundColor: context.palette.textSecondary,
                             padding: EdgeInsets.zero,
@@ -70,7 +77,7 @@ class OnboardingScreen1 extends StatelessWidget {
                           color: context.palette.surface,
                           borderRadius: BorderRadius.circular(24),
                           boxShadow: authCardShadow,
-                          border: Border.all(color: const Color(0xFFF1F5F9)),
+                          border: Border.all(color: context.palette.border),
                         ),
                         child: const _ConnectWithPeopleCardIllustration(),
                       ),
@@ -80,14 +87,14 @@ class OnboardingScreen1 extends StatelessWidget {
                   const SizedBox(height: 8),
 
                   // Title
-                  const Text(
+                  Text(
                     'Connect with People',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 27,
                       fontWeight: FontWeight.w800,
                       letterSpacing: -0.6,
-                      color: Color(0xFF0F172A),
+                      color: context.palette.textPrimary,
                     ),
                   ),
                   const SizedBox(height: 12),
@@ -115,8 +122,8 @@ class OnboardingScreen1 extends StatelessWidget {
                     child: ElevatedButton(
                       onPressed: () => context.go('/onboarding/2'),
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF6D28D9),
-                        foregroundColor: Colors.white,
+                        backgroundColor: context.palette.brand,
+                        foregroundColor: context.palette.onBrand,
                         elevation: 0,
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(26),
@@ -141,7 +148,7 @@ class OnboardingScreen1 extends StatelessWidget {
                         width: 34,
                         height: 4,
                         decoration: BoxDecoration(
-                          color: const Color(0xFF6D28D9),
+                          color: context.palette.brand,
                           borderRadius: BorderRadius.circular(2),
                         ),
                       ),
@@ -150,7 +157,7 @@ class OnboardingScreen1 extends StatelessWidget {
                         width: 34,
                         height: 4,
                         decoration: BoxDecoration(
-                          color: const Color(0xFFE2E8F0),
+                          color: context.palette.borderStrong,
                           borderRadius: BorderRadius.circular(2),
                         ),
                       ),
@@ -159,7 +166,7 @@ class OnboardingScreen1 extends StatelessWidget {
                         width: 34,
                         height: 4,
                         decoration: BoxDecoration(
-                          color: const Color(0xFFE2E8F0),
+                          color: context.palette.borderStrong,
                           borderRadius: BorderRadius.circular(2),
                         ),
                       ),

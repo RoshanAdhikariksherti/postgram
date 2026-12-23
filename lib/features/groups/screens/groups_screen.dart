@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:postgram/core/design_system/components/postgram_nav_bar.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 import 'package:postgram/features/groups/providers/group_discovery_provider.dart';
@@ -74,7 +73,6 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen>
                 const _DiscoverTab(),
               ],
             ),
-      bottomNavigationBar: const PostgramNavHost(activeIndex: 0),
     );
   }
 }
@@ -130,15 +128,27 @@ class _DiscoverTab extends ConsumerWidget {
       ),
       data: (groups) {
         if (groups.isEmpty) {
-          return _EmptyState(
-            icon: Icons.explore_outlined,
-            title: 'No groups to discover',
-            subtitle: 'Be the first to create a community here.',
-            actionLabel: 'Create a group',
-            onAction: () => context.go('/groups/create'),
+          return RefreshIndicator(
+            onRefresh: () => ref.refresh(discoverGroupsProvider.future),
+            child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              children: [
+                const SizedBox(height: 80),
+                _EmptyState(
+                  icon: Icons.explore_outlined,
+                  title: 'No groups to discover',
+                  subtitle: 'Be the first to create a community here.',
+                  actionLabel: 'Create a group',
+                  onAction: () => context.go('/groups/create'),
+                ),
+              ],
+            ),
           );
         }
-        return _GroupListView(groups: groups);
+        return RefreshIndicator(
+          onRefresh: () => ref.refresh(discoverGroupsProvider.future),
+          child: _GroupListView(groups: groups),
+        );
       },
     );
   }
@@ -241,6 +251,11 @@ class _GroupCard extends ConsumerWidget {
                   onPressed: () => context.push('/groups/${group.id}'),
                   child: const Text('Open'),
                 )
+              else if (!group.isOpenJoin)
+                const Text(
+                  'Invite only',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                )
               else
                 FilledButton(
                   onPressed: () => _join(context, ref),
@@ -262,15 +277,24 @@ class _GroupCard extends ConsumerWidget {
   void _join(BuildContext context, WidgetRef ref) async {
     final currentUser = ref.read(authRepositoryProvider).currentUser;
     if (currentUser == null) return;
-    await ref.read(groupRepositoryProvider).addMember(
-          groupId: group.id,
-          userUid: currentUser.uid,
-          currentUid: currentUser.uid,
+    try {
+      await ref.read(groupRepositoryProvider).addMember(
+            groupId: group.id,
+            userUid: currentUser.uid,
+            currentUid: currentUser.uid,
+          );
+      ref.invalidate(discoverGroupsProvider);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Joined ${group.name}')),
         );
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Joined ${group.name}')),
-      );
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not join group. Please try again.')),
+        );
+      }
     }
   }
 }

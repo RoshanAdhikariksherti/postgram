@@ -45,12 +45,6 @@ class ChannelManagement {
         doc.exists ? ChannelMember.fromDoc(doc) : null);
   }
 
-  Future<ChannelMember?> getMember(String channelId, String uid) async {
-    if (channelId.isEmpty || uid.isEmpty) return null;
-    final doc = await _sub(channelId, 'members').doc(uid).get();
-    return doc.exists ? ChannelMember.fromDoc(doc) : null;
-  }
-
   // ------------------------------------------------------------------ roles
 
   Future<void> setMemberRole({
@@ -116,48 +110,6 @@ class ChannelManagement {
 
   // ------------------------------------------------------------- membership
 
-  /// Adds [uid] to the channel and stores their profile on the member doc.
-  Future<void> addMember({
-    required String channelId,
-    required String uid,
-    String displayName = '',
-    String username = '',
-    String? photoUrl,
-    ChannelRole role = ChannelRole.member,
-    String? invitedBy,
-  }) async {
-    final channel = await _channelRef(channelId).get();
-    if (!channel.exists) throw StateError('Channel not found.');
-    final data = channel.data() ?? <String, dynamic>{};
-    final ownerUid = data['ownerUid'] as String? ?? '';
-    final subscribed = List<String>.from(
-        data['subscriberUids'] as List? ?? [ownerUid]);
-    final batch = _firestore.batch();
-    if (!subscribed.contains(uid)) {
-      final next = [...subscribed.where((value) => value.isNotEmpty), uid];
-      batch.update(_channelRef(channelId), {
-        'subscriberUids': next,
-        'subscribersCount': next.length,
-      });
-    }
-    batch.set(
-      _sub(channelId, 'members').doc(uid),
-      {
-        ...ChannelMember(
-          uid: uid,
-          displayName: displayName,
-          username: username,
-          photoUrl: photoUrl,
-          role: role,
-          joinedAt: DateTime.now(),
-          invitedBy: invitedBy,
-        ).toMap(),
-        'roleRank': role.rank,
-      },
-    );
-    await batch.commit();
-  }
-
   /// Removes a member (kick) and drops the profile document.
   Future<void> removeMember({
     required String channelId,
@@ -209,11 +161,6 @@ class ChannelManagement {
       'mutedUntil': null,
       'mutedReason': null,
     }, SetOptions(merge: true));
-  }
-
-  Stream<List<ChannelMember>> streamMutedMembers(String channelId) {
-    return streamMembers(channelId)
-        .map((members) => members.where((m) => m.isMuted).toList());
   }
 
   // ------------------------------------------------------------------- bans
@@ -271,13 +218,6 @@ class ChannelManagement {
     await _sub(channelId, 'bans').doc(uid).delete();
   }
 
-  Future<bool> isBanned(String channelId, String uid) async {
-    if (channelId.isEmpty || uid.isEmpty) return false;
-    final doc = await _sub(channelId, 'bans').doc(uid).get();
-    if (!doc.exists) return false;
-    return ChannelBan.fromDoc(doc).isActive;
-  }
-
   // ---------------------------------------------------------------- reports
 
   Stream<List<ChannelReport>> streamReports(
@@ -293,35 +233,6 @@ class ChannelManagement {
         .limit(100)
         .snapshots()
         .map((snap) => snap.docs.map(ChannelReport.fromDoc).toList());
-  }
-
-  /// Files a report against a post.
-  Future<void> reportPost({
-    required String channelId,
-    required String postId,
-    required String reporterUid,
-    required String targetContent,
-    String targetAuthor = '',
-    String reason = 'other',
-    String details = '',
-  }) async {
-    final priority = switch (reason) {
-      'harassment' || 'violence' || 'illegal' => 'high',
-      'spam' || 'misinformation' => 'medium',
-      _ => 'low',
-    };
-    await _sub(channelId, 'reports').add(
-      ChannelReport(
-        id: '',
-        targetId: postId,
-        reporterUid: reporterUid,
-        targetContent: targetContent,
-        targetAuthor: targetAuthor,
-        reason: reason,
-        details: details,
-        priority: priority,
-      ).toMap(),
-    );
   }
 
   /// Approve, remove or escalate a report. Removing also deletes the post.
@@ -456,6 +367,13 @@ class ChannelManagement {
 
   /// Per-role permission matrix, stored as `permissions.{role}` on the
   /// channel document.
+  Stream<Map<String, dynamic>> streamChannelDoc(String channelId) {
+    if (channelId.isEmpty) return Stream.value(const {});
+    return _channelRef(channelId)
+        .snapshots()
+        .map((doc) => doc.data() ?? const <String, dynamic>{});
+  }
+
   Future<void> updateRolePermissions({
     required String channelId,
     required String role,
@@ -828,13 +746,6 @@ class ChannelInvite {
   final DateTime? createdAt;
   final DateTime? expiresAt;
   final bool active;
-
-  bool get isUsable =>
-      active &&
-      uses < maxUses &&
-      (expiresAt == null || expiresAt!.isAfter(DateTime.now()));
-
-  String get link => 'https://postgram.app/channel/join/$code';
 
   Map<String, dynamic> toMap() => {
         'code': code,

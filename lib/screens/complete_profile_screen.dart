@@ -1,7 +1,11 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
+import 'package:postgram/core/services/storage/media_storage_service.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
+import 'package:postgram/core/widgets/media_size_guard.dart';
 import 'package:go_router/go_router.dart';
 import 'package:postgram/utils/theme.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
@@ -26,6 +30,8 @@ class _CompleteProfileScreenState extends State<CompleteProfileScreen> {
   String? _profilePhotoUrl;
   final bool _isUsernameValid = true;
   bool _saving = false;
+  bool _uploadingCover = false;
+  bool _uploadingAvatar = false;
 
   int get _bioCharCount => _bioController.text.length;
   final int _maxBioChars = 150;
@@ -56,7 +62,7 @@ class _CompleteProfileScreenState extends State<CompleteProfileScreen> {
         if (site.isNotEmpty) _websiteController.text = site;
         _locationController.text = (data['location'] ?? '').toString();
         _profilePhotoUrl = data['photoUrl']?.toString() ?? user.photoURL;
-        _coverPhotoUrl = data['coverPhotoUrl']?.toString();
+        _coverPhotoUrl = (data['coverUrl'] ?? data['coverPhotoUrl'])?.toString();
       });
     } catch (_) {}
   }
@@ -78,11 +84,18 @@ class _CompleteProfileScreenState extends State<CompleteProfileScreen> {
           'bio': _bioController.text.trim(),
           if (website != 'https://' && website.isNotEmpty) 'website': website,
           'location': _locationController.text.trim(),
+          if (_profilePhotoUrl != null && _profilePhotoUrl!.isNotEmpty)
+            'photoUrl': _profilePhotoUrl,
+          if (_coverPhotoUrl != null && _coverPhotoUrl!.isNotEmpty)
+            'coverUrl': _coverPhotoUrl,
           'profileCompleted': true,
           'updatedAt': FieldValue.serverTimestamp(),
         }, SetOptions(merge: true));
         if (displayName.isNotEmpty) {
           await user.updateDisplayName(displayName);
+        }
+        if (_profilePhotoUrl != null && _profilePhotoUrl!.startsWith('http')) {
+          await user.updatePhotoURL(_profilePhotoUrl);
         }
       }
       if (!mounted) return;
@@ -98,6 +111,79 @@ class _CompleteProfileScreenState extends State<CompleteProfileScreen> {
       }
     } finally {
       if (mounted) setState(() => _saving = false);
+    }
+  }
+
+
+  Future<void> _pickAndUploadPhoto({required bool isCover}) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please sign in to upload photos.')),
+      );
+      return;
+    }
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 88,
+        maxWidth: isCover ? 2048 : 1200,
+        maxHeight: isCover ? 2048 : 1200,
+      );
+      if (picked == null) return;
+      if (rejectOversizedMedia(
+        context,
+        picked,
+        maxBytes: MediaSizeLimits.avatarMaxImageBytes,
+        mediaLabel: isCover ? 'cover photo' : 'photo',
+      )) {
+        return;
+      }
+      final bytes = await picked.readAsBytes();
+      if (bytes.isEmpty) return;
+
+      if (!mounted) return;
+      setState(() {
+        if (isCover) {
+          _uploadingCover = true;
+        } else {
+          _uploadingAvatar = true;
+        }
+      });
+
+      final ext = picked.mimeType?.split('/').last ?? 'jpg';
+      final result = await MediaStorageService().uploadImageBytes(
+        bytes,
+        folder: isCover ? 'covers/${user.uid}' : 'avatars/${user.uid}',
+        fileName: '${isCover ? 'cover' : 'avatar'}_${DateTime.now().millisecondsSinceEpoch}.$ext',
+        contentType: picked.mimeType ?? 'image/jpeg',
+        maxBytes: MediaSizeLimits.avatarMaxImageBytes,
+      );
+
+      if (!mounted) return;
+      setState(() {
+        if (isCover) {
+          _coverPhotoUrl = result.url;
+        } else {
+          _profilePhotoUrl = result.url;
+        }
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not upload photo: $e')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          if (isCover) {
+            _uploadingCover = false;
+          } else {
+            _uploadingAvatar = false;
+          }
+        });
+      }
     }
   }
 
@@ -131,7 +217,7 @@ class _CompleteProfileScreenState extends State<CompleteProfileScreen> {
           TextButton(
             onPressed: () {
               // Skip for now
-              Navigator.pushReplacementNamed(context, '/home');
+              context.go('/home');
             },
             child: Text(
               'Skip for Now',
@@ -162,12 +248,7 @@ class _CompleteProfileScreenState extends State<CompleteProfileScreen> {
 
             // Cover Photo Section
             GestureDetector(
-              onTap: () {
-                // Add cover photo
-                setState(() {
-                  _coverPhotoUrl = 'assets/images/cover.jpg';
-                });
-              },
+              onTap: _uploadingCover ? null : () => _pickAndUploadPhoto(isCover: true),
               child: Container(
                 height: 160,
                 margin: const EdgeInsets.symmetric(horizontal: kSpacingXL),
@@ -175,9 +256,9 @@ class _CompleteProfileScreenState extends State<CompleteProfileScreen> {
                   color: PostgramColors.grayExtraLight,
                   borderRadius: BorderRadius.circular(kBorderRadiusLG),
                   border: Border.all(color: PostgramColors.border),
-                  image: _coverPhotoUrl != null
+                  image: _coverPhotoUrl != null && _coverPhotoUrl!.isNotEmpty
                       ? DecorationImage(
-                          image: AssetImage(_coverPhotoUrl!),
+                          image: NetworkImage(_coverPhotoUrl!),
                           fit: BoxFit.cover,
                         )
                       : null,
@@ -221,12 +302,7 @@ class _CompleteProfileScreenState extends State<CompleteProfileScreen> {
               child: Align(
                 alignment: Alignment.topCenter,
                 child: GestureDetector(
-                  onTap: () {
-                    // Add profile photo
-                    setState(() {
-                      _profilePhotoUrl = 'assets/images/avatar.jpg';
-                    });
-                  },
+                  onTap: _uploadingAvatar ? null : () => _pickAndUploadPhoto(isCover: false),
                   child: Container(
                     margin: const EdgeInsets.only(top: 40),
                     child: Stack(
@@ -234,8 +310,8 @@ class _CompleteProfileScreenState extends State<CompleteProfileScreen> {
                         CircleAvatar(
                           radius: 48,
                           backgroundColor: PostgramColors.grayExtraLight,
-                          backgroundImage: _profilePhotoUrl != null
-                              ? AssetImage(_profilePhotoUrl!)
+                          backgroundImage: _profilePhotoUrl != null && _profilePhotoUrl!.isNotEmpty
+                              ? NetworkImage(_profilePhotoUrl!)
                               : null,
                           child: _profilePhotoUrl == null
                               ? const Icon(
@@ -279,11 +355,7 @@ class _CompleteProfileScreenState extends State<CompleteProfileScreen> {
               padding:
                   const EdgeInsets.only(top: kSpacingXL, bottom: kSpacingXL),
               child: GestureDetector(
-                onTap: () {
-                  setState(() {
-                    _profilePhotoUrl = 'assets/images/avatar.jpg';
-                  });
-                },
+                onTap: _uploadingAvatar ? null : () => _pickAndUploadPhoto(isCover: false),
                 child: Container(
                   margin: const EdgeInsets.symmetric(horizontal: kSpacingXL),
                   child: Column(

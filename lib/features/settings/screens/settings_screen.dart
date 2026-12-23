@@ -1,11 +1,13 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:postgram/core/theme/design_tokens.dart' show PaletteOnBuildContext;
 import 'package:postgram/core/widgets/postgram_ui_kit.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
+import 'package:postgram/features/profiles/repositories/profile_repository.dart';
 import 'package:postgram/features/settings/screens/dialogs/logout_confirmation_dialog.dart';
 
 /// ============================================================================
@@ -37,6 +39,45 @@ class _Entry {
 
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   String _query = '';
+
+  /// True only for accounts carrying the `admin` token claim. Gates the
+  /// administrator tools entry (Reels analytics). Mirrors the claim check used
+  /// by `ModerationCenterScreen` / `ReelsAnalyticsScreen`.
+  bool _isAdmin = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _healProfile());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkAdmin());
+  }
+
+  Future<void> _checkAdmin() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+    try {
+      final token = await user.getIdTokenResult();
+      final admin = token.claims?['admin'] == true;
+      if (mounted && admin != _isAdmin) setState(() => _isAdmin = admin);
+    } catch (_) {
+      // Presence-only / offline: leave the admin entry hidden.
+    }
+  }
+
+  /// Repairs a signed-in profile document that is missing its denormalized
+  /// counters, then refreshes the live profile stream so the account card
+  /// shows real follower/following/post numbers.
+  Future<void> _healProfile() async {
+    final uid = ref.read(authRepositoryProvider).currentUser?.uid ?? '';
+    if (uid.isEmpty) return;
+    try {
+      await ref.read(profileRepositoryProvider).ensureProfileIntegrity(uid);
+      if (mounted) ref.invalidate(profileStreamProvider(uid));
+    } catch (_) {
+      // Presence-only or offline accounts simply keep showing their current
+      // (real, possibly zero) values; no fake data is injected.
+    }
+  }
 
   static const List<_Entry> _entries = [
     _Entry(
@@ -103,6 +144,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final user = ref.watch(authRepositoryProvider).currentUser;
+    final uid = user?.uid ?? '';
+    final profile =
+        uid.isEmpty ? null : ref.watch(profileStreamProvider(uid)).valueOrNull;
 
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
@@ -127,7 +171,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           children: [
             _searchBar(),
             const SizedBox(height: 14),
-            _accountCard(user),
+            _accountCard(user, profile),
             if (_filtered.isEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 40),
@@ -139,6 +183,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ),
               ),
             ..._buildSections(),
+            if (_isAdmin) ...[
+              const SizedBox(height: 18),
+              NavRow(
+                icon: Icons.shield_outlined,
+                iconColor: Theme.of(context).colorScheme.primary,
+                title: 'Moderation Center',
+                subtitle: 'Review community reports and moderate content',
+                onTap: () => context.push('/admin/moderation'),
+              ),
+              const SizedBox(height: 10),
+              NavRow(
+                icon: Icons.insights_rounded,
+                iconColor: Theme.of(context).colorScheme.primary,
+                title: 'Reels Analytics',
+                subtitle: 'Administrator dashboard for reel performance',
+                onTap: () => context.push('/admin/reels-analytics'),
+              ),
+            ],
             if (kDebugMode) ...[
               const SizedBox(height: 18),
               NavRow(
@@ -229,11 +291,21 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  Widget _accountCard(dynamic user) {
-    final name = (user?.displayName ?? 'User') as String;
+  Widget _accountCard(dynamic user, dynamic profile) {
+    final name = (profile?.displayName as String?)?.trim().isNotEmpty == true
+        ? profile.displayName as String
+        : ((user?.displayName ?? 'User') as String);
     final email = user?.email as String?;
-    final handle =
-        email != null && email.contains('@') ? email.split('@').first : 'user';
+    final username = (profile?.username as String?)?.trim() ?? '';
+    final handle = username.isNotEmpty
+        ? username
+        : (email != null && email.contains('@') ? email.split('@').first : 'user');
+    final photo = (profile?.photoUrl as String?)?.trim() ??
+        (user?.photoURL as String?) ??
+        '';
+    final followers = (profile?.followersCount as int?) ?? 0;
+    final following = (profile?.followingCount as int?) ?? 0;
+    final posts = (profile?.postsCount as int?) ?? 0;
     return PkCard(
       onTap: () => context.push('/settings/account-information'),
       child: Row(
@@ -241,20 +313,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           Container(
             width: 52,
             height: 52,
+            clipBehavior: Clip.antiAlias,
             decoration: const BoxDecoration(
               shape: BoxShape.circle,
               gradient: Pk.brandGradient,
             ),
-            child: Center(
-              child: Text(
-                name.isNotEmpty ? name[0].toUpperCase() : 'S',
-                style: TextStyle(
-                  color: context.palette.onBrand,
-                  fontSize: 20,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-            ),
+            child: photo.isNotEmpty
+                ? Image.network(
+                    photo,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => _avatarInitial(name),
+                  )
+                : _avatarInitial(name),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -275,7 +345,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ),
                     ),
                     const SizedBox(width: 4),
-                    const VerifiedSeal(),
+                    if (profile?.isVerified == true) const VerifiedSeal(),
                   ],
                 ),
                 const SizedBox(height: 2),
@@ -285,7 +355,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         fontSize: 12)),
                 const SizedBox(height: 3),
                 Text(
-                  '2.4K Followers · 580 Following · 124 Posts',
+                  '${_compact(followers)} Followers · ${_compact(following)} Following · ${_compact(posts)} Posts',
                   style: TextStyle(
                       color: Theme.of(context)
                           .colorScheme
@@ -304,6 +374,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ],
       ),
     );
+  }
+
+  Widget _avatarInitial(String name) => Center(
+        child: Text(
+          name.isNotEmpty ? name[0].toUpperCase() : 'S',
+          style: TextStyle(
+            color: context.palette.onBrand,
+            fontSize: 20,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+      );
+
+  static String _compact(int n) {
+    if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(1)}M';
+    if (n >= 1000) return '${(n / 1000).toStringAsFixed(1)}K';
+    return '$n';
   }
 
   List<Widget> _buildSections() {

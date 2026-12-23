@@ -269,6 +269,19 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
             _buildInfoSectionTitle('Actions'),
             const SizedBox(height: AppSpacing.sm),
 
+            ListTile(
+              leading: Icon(
+                Icons.edit_outlined,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+              title: const Text('Rename Device Record'),
+              subtitle: const Text('Update the display label for this device'),
+              trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+              onTap: _onRenameTap,
+            ),
+
+            const Divider(height: 0),
+
             // Trust/Untrust action
             ListTile(
               leading: Icon(
@@ -382,6 +395,54 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
   String _formatDate(DateTime date) {
     return '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')} '
         '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}:${date.second.toString().padLeft(2, '0')}';
+  }
+
+  Future<void> _onRenameTap() async {
+    final current = _session;
+    if (current == null) return;
+    final controller = TextEditingController(text: current.deviceName);
+    final newName = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Rename device record'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLength: 40,
+          decoration: const InputDecoration(labelText: 'Device name'),
+          textCapitalization: TextCapitalization.words,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(controller.text),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    final trimmed = newName?.trim() ?? '';
+    if (trimmed.isEmpty || trimmed == current.deviceName || !mounted) return;
+    try {
+      final updated = current.copyWith(deviceName: trimmed);
+      await _cubit.updateSession(updated);
+      if (mounted) {
+        setState(() => _session = updated);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Device record renamed')),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not rename device record: $error')),
+        );
+      }
+    }
   }
 
   void _onTrustTap() {

@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:postgram/core/config/app_constants.dart';
 import 'package:postgram/features/creator/repositories/creator_stats_ledger.dart';
+import 'package:postgram/features/notifications/repositories/notification_repository.dart';
 import 'package:postgram/features/polls/models/poll_model.dart';
+import 'package:postgram/shared/models/notification_model.dart';
 import 'package:postgram/shared/models/post_model.dart' show PostModel;
 
 /// Firestore backed polls. A poll lives in `polls`; every vote is recorded in
@@ -99,6 +103,7 @@ class PollRepository {
       authorPhotoUrl: userAvatar ?? user.photoURL,
       content: '',
       pollId: pollDoc.id,
+      pollEndsAt: now.add(duration),
       createdAt: now,
     );
     final batch = _firestore.batch();
@@ -132,7 +137,45 @@ class PollRepository {
       SetOptions(merge: true),
     );
     await batch.commit();
+    // Fire-and-forget fan-out so the author's followers get a "shared a new
+    // poll" notification, matching the plain post publish path.
+    unawaited(_notifyFollowersNewPoll(post));
     return (pollId: pollDoc.id, post: post);
+  }
+
+  /// Notifies the author's followers about a newly published poll post.
+  /// Batched fan-out, capped at 200 followers, best-effort.
+  Future<void> _notifyFollowersNewPoll(PostModel post) async {
+    try {
+      final followers = await _firestore
+          .collection(AppConstants.usersCollection)
+          .doc(post.authorUid)
+          .collection('followers')
+          .limit(200)
+          .get();
+      await NotificationRepository(_firestore).createNotifications(
+        followers.docs
+            .map((doc) => doc.id)
+            .where((uid) => uid.isNotEmpty && uid != post.authorUid)
+            .map(
+              (uid) => NotificationModel(
+                id: '',
+                targetUid: uid,
+                actorUid: post.authorUid,
+                actorUsername: post.authorUsername,
+                actorDisplayName: post.authorDisplayName,
+                actorPhotoUrl: post.authorPhotoUrl,
+                type: NotificationType.system,
+                postId: post.id,
+                targetPath: '/post/${post.id}',
+                previewText: 'shared a new poll',
+                createdAt: DateTime.now(),
+              ),
+            ),
+      );
+    } catch (_) {
+      // Notification fan-out is best-effort.
+    }
   }
 
   Future<void> vote({

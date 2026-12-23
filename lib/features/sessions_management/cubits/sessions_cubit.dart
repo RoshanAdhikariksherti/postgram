@@ -409,6 +409,9 @@ class SessionsCubit extends Cubit<SessionsState> {
     }
   }
 
+  /// Fetch all sessions without mutating cubit state.
+  Future<List<SessionModel>> getAllSessions() => _service.getAllSessions();
+
   /// Get session statistics
   Future<SessionStatistics> getStatistics() async {
     try {

@@ -62,8 +62,6 @@ class MediaStorageConfig {
   static const _kImagesPreset = 'postgram_cloudinary_images_preset';
   static const _kMediaPreset = 'postgram_cloudinary_media_preset';
   static const _kReelsPreset = 'postgram_cloudinary_reels_preset';
-  static const _kApiKey = 'postgram_cloudinary_api_key';
-  static const _kApiSecret = 'postgram_cloudinary_api_secret';
   static const _kR2PublicBase = 'postgram_r2_public_base_url';
   static const _kCloudflareCdnBase = 'postgram_cloudflare_cdn_base_url';
 
@@ -86,14 +84,6 @@ class MediaStorageConfig {
   static const String _envReelsPreset = String.fromEnvironment(
     'CLOUDINARY_UPLOAD_PRESET_REELS',
     defaultValue: _defaultReelsPreset,
-  );
-  static const String _envApiKey = String.fromEnvironment(
-    'CLOUDINARY_API_KEY',
-    defaultValue: '',
-  );
-  static const String _envApiSecret = String.fromEnvironment(
-    'CLOUDINARY_API_SECRET',
-    defaultValue: '',
   );
   static const String _envR2PublicBase = String.fromEnvironment(
     'R2_PUBLIC_BASE_URL',

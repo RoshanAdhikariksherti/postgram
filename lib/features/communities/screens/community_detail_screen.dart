@@ -936,7 +936,8 @@ class _CommunityComposerDialogState
         );
         return;
       }
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[Communities] detail screen operation failed: $e');
       // Length check is best-effort; upload still guards size.
     }
     if (mounted) setState(() => _imageFile = file);

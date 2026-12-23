@@ -4,10 +4,10 @@ import 'package:go_router/go_router.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 import 'package:postgram/features/drafts/models/draft_model.dart';
 import 'package:postgram/features/drafts/repositories/draft_repository.dart';
+import 'package:postgram/features/posts/screens/audience_selection_screen.dart';
 import 'package:postgram/features/profiles/repositories/profile_repository.dart';
 import 'package:postgram/core/widgets/avatar_widget.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
-import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 
 /// Opens the "Create Post" sheet shown in the create mockup.
 Future<void> showCreatePostSheet(BuildContext context) {
@@ -31,7 +31,26 @@ class _CreatePostSheetState extends ConsumerState<CreatePostSheet> {
   bool _draftSaved = false;
   bool _savingDraft = false;
   String? _draftError;
+  AudienceType _audience = AudienceType.public;
   static const int _maxLength = 500;
+
+  static const Map<AudienceType, (IconData, String)> _audienceMeta = {
+    AudienceType.public: (Icons.public_rounded, 'Everyone'),
+    AudienceType.followers: (Icons.group_outlined, 'Followers'),
+    AudienceType.closeFriends: (Icons.lock_person_outlined, 'Close friends'),
+    AudienceType.onlyMe: (Icons.lock_outline, 'Only me'),
+  };
+
+  void _cycleAudience() {
+    const order = [
+      AudienceType.public,
+      AudienceType.followers,
+      AudienceType.closeFriends,
+      AudienceType.onlyMe,
+    ];
+    final next = (order.indexOf(_audience) + 1) % order.length;
+    setState(() => _audience = order[next]);
+  }
 
   @override
   void dispose() {
@@ -39,9 +58,9 @@ class _CreatePostSheetState extends ConsumerState<CreatePostSheet> {
     super.dispose();
   }
 
-  void _go(String route) {
+  void _go(String route, {Map<String, Object>? extra}) {
     Navigator.of(context).pop();
-    context.push(route);
+    context.push(route, extra: extra);
   }
 
   Future<void> _saveDraft() async {
@@ -124,7 +143,8 @@ class _CreatePostSheetState extends ConsumerState<CreatePostSheet> {
                     ),
                     const Spacer(),
                     TextButton(
-                      onPressed: () => _go('/create-post'),
+                      onPressed: () =>
+                          _go('/create-post', extra: {'audience': _audience}),
                       child: Text(
                         'Next',
                         style: TextStyle(
@@ -164,26 +184,32 @@ class _CreatePostSheetState extends ConsumerState<CreatePostSheet> {
                           ),
                         ),
                         const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 7, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFF1ECFC),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.people_alt_outlined,
-                                  size: 11,
-                                  color: context.palette.brand),
-                              SizedBox(width: 3),
-                              Text('Friends',
-                                  style: TextStyle(
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: context.palette.brand)),
-                            ],
+                        InkWell(
+                          onTap: _cycleAudience,
+                          borderRadius: BorderRadius.circular(8),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 7, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF1ECFC),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(_audienceMeta[_audience]!.$1,
+                                    size: 11,
+                                    color: context.palette.brand),
+                                const SizedBox(width: 3),
+                                Text(_audienceMeta[_audience]!.$2,
+                                    style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: context.palette.brand)),
+                                const Icon(Icons.expand_more_rounded,
+                                    size: 13, color: Color(0xFF8C86A3)),
+                              ],
+                            ),
                           ),
                         ),
                       ],
@@ -218,7 +244,8 @@ class _CreatePostSheetState extends ConsumerState<CreatePostSheet> {
                     Row(
                       children: [
                         _option(Icons.photo_library_outlined, 'Photos',
-                            () => _go('/create-post')),
+                            () => _go('/create-post',
+                                extra: {'audience': _audience})),
                         _option(Icons.bar_chart_rounded, 'Poll',
                             () => _go('/polls/editor')),
                         _option(Icons.location_on_outlined, 'Location',
@@ -275,7 +302,8 @@ class _CreatePostSheetState extends ConsumerState<CreatePostSheet> {
                   width: double.infinity,
                   height: 46,
                   child: ElevatedButton(
-                    onPressed: () => _go('/create-post'),
+                    onPressed: () => _go('/create-post',
+                        extra: {'audience': _audience}),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: context.palette.brand,
                       foregroundColor: Colors.white,

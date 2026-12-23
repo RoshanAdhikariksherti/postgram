@@ -5,6 +5,7 @@ import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:postgram/shared/utils/share_utils.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:postgram/features/followers/repositories/follow_repository.dart';
 import 'package:postgram/features/profiles/models/profile_media_model.dart';
 import 'package:postgram/features/profiles/repositories/profile_repository.dart';
 import 'package:postgram/features/profiles/widgets/profile_media_grid_item.dart';
@@ -134,6 +135,22 @@ class _ProfileMediaScreenState extends ConsumerState<ProfileMediaScreen> {
 
   Widget _buildProfileStats(BuildContext context, ThemeData theme) {
     final stats = widget.stats;
+    // Live source of truth (mirrors ProfileScreen): watch the actual
+    // follower/following subcollections and the profile document's
+    // increment-maintained postsCount, and derive the media count from the same
+    // live media provider the grid uses. The [stats] passed at navigation time
+    // are only a fallback while a stream is still loading, so the row never
+    // goes blank and can never drift from the profile header.
+    final liveFollowers =
+        ref.watch(profileFollowersCountProvider(widget.uid)).valueOrNull ??
+        stats.followersCount;
+    final liveFollowing =
+        ref.watch(profileFollowingCountProvider(widget.uid)).valueOrNull ??
+        stats.followingCount;
+    final livePosts =
+        ref.watch(profileStreamProvider(widget.uid)).valueOrNull?.postsCount ??
+        stats.postsCount;
+    final liveMedia = ref.watch(profileMediaProvider(widget.uid)).length;
 
     return Padding(
       padding: const EdgeInsets.symmetric(
@@ -143,10 +160,10 @@ class _ProfileMediaScreenState extends ConsumerState<ProfileMediaScreen> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceAround,
         children: [
-          _buildStatItem(context, theme, stats.postsCount, 'Posts'),
-          _buildStatItem(context, theme, stats.followersCount, 'Followers'),
-          _buildStatItem(context, theme, stats.followingCount, 'Following'),
-          _buildStatItem(context, theme, stats.mediaCount, 'Media'),
+          _buildStatItem(context, theme, livePosts, 'Posts'),
+          _buildStatItem(context, theme, liveFollowers, 'Followers'),
+          _buildStatItem(context, theme, liveFollowing, 'Following'),
+          _buildStatItem(context, theme, liveMedia, 'Media'),
         ],
       ),
     );

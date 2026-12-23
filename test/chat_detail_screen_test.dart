@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 import 'package:postgram/features/disappearing_messages/models/disappearing_message_model.dart';
+import 'package:postgram/features/disappearing_messages/repositories/disappearing_message_repository.dart';
 import 'package:postgram/features/disappearing_messages/services/disappearing_message_service.dart';
 import 'package:postgram/features/messaging/repositories/chat_repository.dart';
 import 'package:postgram/features/messaging/screens/chat_detail_screen.dart';
@@ -91,6 +92,39 @@ class _FakeChatRepository extends ChatRepository {
   }
 
   @override
+  Stream<DocumentSnapshot<Map<String, dynamic>>> streamUser(String uid) {
+    return const Stream.empty();
+  }
+
+  @override
+  Stream<DocumentSnapshot<Map<String, dynamic>>> streamConversation(
+    String conversationId,
+  ) {
+    return const Stream.empty();
+  }
+
+  @override
+  Future<void> setTyping({
+    required String conversationId,
+    required String uid,
+    required bool typing,
+  }) async {}
+
+  @override
+  Future<void> markMessagesRead({
+    required String conversationId,
+    required String otherUid,
+    required String uid,
+  }) async {}
+
+  @override
+  Future<void> setMessagePinned({
+    required String conversationId,
+    required String messageId,
+    required bool isPinned,
+  }) async {}
+
+  @override
   Future<void> sendMessage({
     required String conversationId,
     required String recipientUid,
@@ -138,6 +172,14 @@ class _FakeFirestore implements FirebaseFirestore {
 }
 
 class _FakeDisappearingMessageService extends DisappearingMessageService {
+  _FakeDisappearingMessageService()
+    : super(
+        repository: DisappearingMessageRepository(
+          firestore: _FakeFirestore(),
+          auth: _FakeFirebaseAuth(),
+        ),
+      );
+
   @override
   Stream<ConversationDisappearingSettings> streamConversationSettings(
     String conversationId,

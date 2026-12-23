@@ -60,6 +60,10 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
   final Set<String> _fsOfferedPeers = {};
   final Set<String> _fsAnsweredPeers = {};
   final Set<String> _fsOfferHandled = {};
+  final Map<String, String> _fsHandledOfferSdp = {};
+  final Map<String, String> _fsHandledAnswerSdp = {};
+  final Map<String, DateTime> _peerRetryAt = {};
+  bool _signalingReconnecting = false;
 
   @override
   void initState() {
@@ -73,60 +77,96 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
     try {
       final currentUser = FirebaseAuth.instance.currentUser;
       if (currentUser == null) throw StateError('Sign in to call your group.');
-      if (!widget.roomId.startsWith('group_')) {
-        throw StateError('Open a group and start the call from its page.');
-      }
-      final groupId = widget.roomId.substring('group_'.length);
-      final group = await ref.read(groupRepositoryProvider).getGroup(groupId);
-      if (group == null || !group.memberUids.contains(currentUser.uid)) {
-        throw StateError('Only group members can join this call.');
-      }
-      if (group.memberUids.length > 8) {
-        throw StateError(
-          'This version supports up to 8 people per group call.',
-        );
+      final isGroupRoom = widget.roomId.startsWith('group_');
+      final isCallRoom = widget.roomId.startsWith('call_');
+      if (!isGroupRoom && !isCallRoom) {
+        throw StateError('Open a group or active call to join.');
       }
 
-      _groupName = widget.groupName ?? group.name;
-      final participants = group.memberUids
-          .map(
-            (uid) => CallParticipant(
-              uid: uid,
-              name: uid == currentUser.uid
-                  ? (currentUser.displayName ?? 'You')
-                  : 'Group member',
-            ),
-          )
-          .toList();
-      final callId = await ref
-          .read(callRepositoryProvider)
-          .startGroupCall(
-            roomId: widget.roomId,
-            groupName: _groupName,
-            type: _isVideo ? CallType.video : CallType.voice,
-            participants: participants,
+      // Join an existing ongoing call for this roomId if one is already active
+      // so all peers share the exact same Firestore active_peers/group_signals room.
+      String? existingCallId;
+      CallModel? existingCallModel;
+      try {
+        final existingSnap = await FirebaseFirestore.instance
+            .collection('calls')
+            .where('participantUids', arrayContains: currentUser.uid)
+            .where('status', isEqualTo: 'ongoing')
+            .limit(15)
+            .get();
+        for (final doc in existingSnap.docs) {
+          final data = doc.data();
+          if (data['roomId'] == widget.roomId &&
+              data['isGroupCall'] == true) {
+            existingCallId = doc.id;
+            existingCallModel = CallModel.fromMap(data, doc.id);
+            break;
+          }
+        }
+      } catch (_) {}
+
+      late final String callId;
+      if (existingCallId != null && existingCallModel != null) {
+        callId = existingCallId;
+        _groupName =
+            widget.groupName ?? existingCallModel.groupName ?? 'Group call';
+        _callId = callId;
+        _callModel = existingCallModel;
+      } else if (isGroupRoom) {
+        final groupId = widget.roomId.substring('group_'.length);
+        final group = await ref.read(groupRepositoryProvider).getGroup(groupId);
+        if (group == null || !group.memberUids.contains(currentUser.uid)) {
+          throw StateError('Only group members can join this call.');
+        }
+        if (group.memberUids.length > 8) {
+          throw StateError(
+            'This version supports up to 8 people per group call.',
           );
-      _callId = callId;
-      _callModel = CallModel(
-        id: callId,
-        callerUid: currentUser.uid,
-        callerName: currentUser.displayName ?? 'You',
-        callerPhoto: currentUser.photoURL,
-        calleeUid: group.memberUids.firstWhere(
-          (uid) => uid != currentUser.uid,
-          orElse: () => '',
-        ),
-        calleeName: _groupName,
-        participantUids: group.memberUids,
-        participants: participants,
-        type: _isVideo ? CallType.video : CallType.voice,
-        status: CallStatus.ongoing,
-        direction: CallDirection.outgoing,
-        startedAt: DateTime.now(),
-        isGroupCall: true,
-        groupName: _groupName,
-        roomId: widget.roomId,
-      );
+        }
+
+        _groupName = widget.groupName ?? group.name;
+        final participants = group.memberUids
+            .map(
+              (uid) => CallParticipant(
+                uid: uid,
+                name: uid == currentUser.uid
+                    ? (currentUser.displayName ?? 'You')
+                    : 'Group member',
+              ),
+            )
+            .toList();
+        callId = await ref
+            .read(callRepositoryProvider)
+            .startGroupCall(
+              roomId: widget.roomId,
+              groupName: _groupName,
+              type: _isVideo ? CallType.video : CallType.voice,
+              participants: participants,
+            );
+        _callId = callId;
+        _callModel = CallModel(
+          id: callId,
+          callerUid: currentUser.uid,
+          callerName: currentUser.displayName ?? 'You',
+          callerPhoto: currentUser.photoURL,
+          calleeUid: group.memberUids.firstWhere(
+            (uid) => uid != currentUser.uid,
+            orElse: () => '',
+          ),
+          calleeName: _groupName,
+          participantUids: group.memberUids,
+          participants: participants,
+          type: _isVideo ? CallType.video : CallType.voice,
+          status: CallStatus.ongoing,
+          direction: CallDirection.outgoing,
+          startedAt: DateTime.now(),
+          isGroupCall: true,
+          groupName: _groupName,
+          roomId: widget.roomId,
+        );
+      } else {
+        throw StateError('This group call has ended or is no longer active.');
+      }
 
       _signal
         ..onGroupPeerJoined = _peerJoined
@@ -134,6 +174,13 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
         ..onGroupOfferReceived = _offerReceived
         ..onGroupAnswerReceived = _answerReceived
         ..onGroupIceCandidateReceived = _iceReceived;
+      // A socket drop must not tear the mesh down: media flows peer-to-peer.
+      // Just reconnect the socket quietly and re-join the room so future
+      // join/leave events keep flowing.
+      _signal.onDisconnected = () {
+        if (_ending || _usingFirestoreSignaling) return;
+        unawaited(_rejoinSignaling());
+      };
       _rtc
         ..onRemoteStreamsChanged = _refresh
         ..onPeerError = _peerError;
@@ -294,25 +341,34 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
 
           _fsPairSubs.putIfAbsent('sig_$peerUid', () {
             return pairDoc.snapshots().listen((pairSnap) {
+              if (_ending || !mounted) return;
               final data = pairSnap.data();
               if (data == null) return;
               if (myUid.compareTo(peerUid) < 0) {
-                if (data['answer'] is Map &&
-                    !_fsAnsweredPeers.contains(peerUid)) {
-                  _fsAnsweredPeers.add(peerUid);
-                  _answerReceived(
-                    peerUid,
-                    Map<String, dynamic>.from(data['answer'] as Map),
-                  );
+                if (data['answer'] is Map) {
+                  final sdp = (data['answer'] as Map)['sdp']?.toString() ?? '';
+                  if (sdp.isNotEmpty && sdp != _fsHandledAnswerSdp[peerUid]) {
+                    // Compare SDP (not a bool flag) so an ICE-restart
+                    // renegotiation is also handled.
+                    _fsHandledAnswerSdp[peerUid] = sdp;
+                    _fsAnsweredPeers.add(peerUid);
+                    _answerReceived(
+                      peerUid,
+                      Map<String, dynamic>.from(data['answer'] as Map),
+                    );
+                  }
                 }
               } else {
-                if (data['offer'] is Map &&
-                    !_fsOfferHandled.contains(peerUid)) {
-                  _fsOfferHandled.add(peerUid);
-                  _offerReceived(
-                    peerUid,
-                    Map<String, dynamic>.from(data['offer'] as Map),
-                  );
+                if (data['offer'] is Map) {
+                  final sdp = (data['offer'] as Map)['sdp']?.toString() ?? '';
+                  if (sdp.isNotEmpty && sdp != _fsHandledOfferSdp[peerUid]) {
+                    _fsHandledOfferSdp[peerUid] = sdp;
+                    _fsOfferHandled.add(peerUid);
+                    _offerReceived(
+                      peerUid,
+                      Map<String, dynamic>.from(data['offer'] as Map),
+                    );
+                  }
                 }
               }
             });
@@ -415,14 +471,77 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
   }
 
   void _peerError(String uid, Object error) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          'Connection to ${uid.substring(0, uid.length.clamp(0, 8))} failed.',
-        ),
-      ),
+    if (!mounted || _ending) return;
+    _retryPeer(uid);
+  }
+
+  /// Rebuilds a failed mesh connection once every 10s per peer instead of
+  /// leaving a permanently black tile ("connection failed" snackbars did not
+  /// recover anything before).
+  void _retryPeer(String uid) {
+    if (!mounted || _ending || uid.isEmpty) return;
+    final lastTry = _peerRetryAt[uid];
+    final now = DateTime.now();
+    if (lastTry != null && now.difference(lastTry) < const Duration(seconds: 10)) {
+      return;
+    }
+    _peerRetryAt[uid] = now;
+    unawaited(
+      _rtc.resetPeer(uid).then((_) async {
+        if (_ending || !mounted) return;
+        // Allow the Firestore peers-list loop to re-offer for this peer.
+        _fsOfferedPeers.remove(uid);
+        _fsAnsweredPeers.remove(uid);
+        _fsHandledOfferSdp.remove(uid);
+        _fsHandledAnswerSdp.remove(uid);
+        // Deterministic offerer (lower uid) drives the retry to avoid
+        // simultaneous offer glare; the other side waits for the new offer.
+        if (myUidLessThan(uid)) {
+          await _connectToPeer(uid);
+        }
+      }).catchError((_) {}),
     );
+  }
+
+  bool myUidLessThan(String peerUid) {
+    final myUid = FirebaseAuth.instance.currentUser?.uid;
+    if (myUid == null || myUid.isEmpty) return false;
+    return myUid.compareTo(peerUid) < 0;
+  }
+
+  /// Reconnects the socket and re-joins the room after a signaling drop.
+  Future<void> _rejoinSignaling() async {
+    if (_ending || _signalingReconnecting) return;
+    _signalingReconnecting = true;
+    try {
+      for (var attempt = 0; attempt < 3 && !_ending; attempt++) {
+        await Future<void>.delayed(Duration(seconds: 2 * (attempt + 1)));
+        if (_ending) return;
+        try {
+          await _signal.connect().timeout(const Duration(seconds: 8));
+        } catch (_) {
+          continue;
+        }
+        if (_signal.socket?.connected != true) continue;
+        try {
+          final result = await _signal.joinGroup(widget.roomId);
+          final error = result['error'];
+          if (error == null) {
+            final peerUids = List<String>.from(result['peerUids'] ?? []);
+            for (final uid in peerUids) {
+              if (!_participants.contains(uid)) _peerJoined(uid);
+              if (_rtc.participantUids.contains(uid)) continue;
+              unawaited(_connectToPeer(uid));
+            }
+            return;
+          }
+        } catch (_) {
+          // Room may have been cleaned up; retry loop handles it.
+        }
+      }
+    } finally {
+      _signalingReconnecting = false;
+    }
   }
 
   void _refresh() {
@@ -462,6 +581,7 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
     _timer?.cancel();
     await _cleanupFirestoreGroupSignaling();
     _signal
+      ..onDisconnected = null
       ..leaveGroup(widget.roomId)
       ..clearGroupCallHandlers();
     if (_callId != null) {
@@ -481,6 +601,7 @@ class _GroupCallScreenState extends ConsumerState<GroupCallScreen> {
     if (!_ending) {
       unawaited(_cleanupFirestoreGroupSignaling());
       _signal
+        ..onDisconnected = null
         ..leaveGroup(widget.roomId)
         ..clearGroupCallHandlers();
       final callId = _callId;

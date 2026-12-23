@@ -507,12 +507,15 @@ class _AddLocationScreenState extends State<AddLocationScreen> {
         children: [
           Icon(Icons.location_on, size: 18, color: context.palette.brand),
           const SizedBox(width: 8),
-          Text(
-            'Location access is enabled',
-            style: TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-              color: context.palette.brand,
+          Flexible(
+            child: Text(
+              'Location access is enabled',
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: context.palette.brand,
+              ),
             ),
           ),
           const SizedBox(width: 10),
@@ -533,12 +536,15 @@ class _AddLocationScreenState extends State<AddLocationScreen> {
       {String? action, VoidCallback? onAction}) {
     return Row(
       children: [
-        Text(
-          title,
-          style: TextStyle(
-            fontSize: 18,
-            fontWeight: FontWeight.w700,
-            color: context.palette.textPrimary,
+        Flexible(
+          child: Text(
+            title,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w700,
+              color: context.palette.textPrimary,
+            ),
           ),
         ),
         const Spacer(),

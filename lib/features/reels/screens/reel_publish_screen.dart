@@ -1,7 +1,14 @@
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
+import 'package:postgram/core/services/storage/media_bytes_reader.dart'
+    if (dart.library.js_interop)
+        'package:postgram/core/services/storage/media_bytes_reader_web.dart';
+import 'package:postgram/core/widgets/media_size_guard.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
@@ -22,6 +29,12 @@ class ReelPublishScreen extends ConsumerStatefulWidget {
   final String? musicArtist;
   final String? musicUrl;
 
+  /// Duet: reel this video was recorded alongside (rendered side-by-side).
+  final String? duetOfReelId;
+
+  /// Video comment reply: comment this reel answers.
+  final String? replyToCommentId;
+
   const ReelPublishScreen({
     super.key,
     this.videoPath,
@@ -31,6 +44,8 @@ class ReelPublishScreen extends ConsumerStatefulWidget {
     this.musicName,
     this.musicArtist,
     this.musicUrl,
+    this.duetOfReelId,
+    this.replyToCommentId,
   });
 
   @override
@@ -43,6 +58,7 @@ class _ReelPublishScreenState extends ConsumerState<ReelPublishScreen> {
   final _picker = ImagePicker();
 
   File? _thumbnail;
+  Uint8List? _thumbnailBytes;
   VideoPlayerController? _previewController;
   String? _previewError;
   bool _previewLoading = true;
@@ -99,27 +115,37 @@ class _ReelPublishScreenState extends ConsumerState<ReelPublishScreen> {
         });
         return;
       }
-      try {
-        previewFile = await ReelAudioMixerService.mixTrackIntoVideo(
-          videoFile: previewFile,
-          audioUrl: audioUrl,
-          musicId: widget.musicId!,
-        );
-        _preparedVideo = previewFile;
-      } catch (error) {
-        debugPrint('Could not mix selected reel sound: $error');
-        if (!mounted) return;
-        setState(() {
-          _previewLoading = false;
-          _audioMixError =
-              'Could not add “${widget.musicName ?? 'selected sound'}”. Check your connection and retry.';
-          _previewError = _audioMixError;
-        });
-        return;
+      if (kIsWeb) {
+        // Sound mixing runs through FFmpeg, which has no web build. On web the
+        // selected sound is attached to the reel as metadata instead.
+        debugPrint('Reel sound mixing is skipped on web.');
+      } else {
+        try {
+          previewFile = await ReelAudioMixerService.mixTrackIntoVideo(
+            videoFile: previewFile,
+            audioUrl: audioUrl,
+            musicId: widget.musicId!,
+          );
+          _preparedVideo = previewFile;
+        } catch (error) {
+          debugPrint('Could not mix selected reel sound: $error');
+          if (!mounted) return;
+          setState(() {
+            _previewLoading = false;
+            _audioMixError =
+                'Could not add “${widget.musicName ?? 'selected sound'}”. Check your connection and retry.';
+            _previewError = _audioMixError;
+          });
+          return;
+        }
       }
     }
 
-    final controller = VideoPlayerController.file(previewFile);
+    // On web the video lives behind a blob: URL, which only the network-style
+    // player can open.
+    final controller = kIsWeb
+        ? VideoPlayerController.networkUrl(Uri.parse(path))
+        : VideoPlayerController.file(previewFile);
     try {
       await controller.initialize();
       await controller.setLooping(true);
@@ -177,6 +203,32 @@ class _ReelPublishScreenState extends ConsumerState<ReelPublishScreen> {
         maxWidth: 1080,
       );
       if (image != null && mounted) {
+        if (kIsWeb) {
+          // Web: keep the bytes in memory (the blob URL cannot back a File).
+          final bytes = await readMediaBytes(image.path);
+          final tooLarge = MediaSizeGuard.check(
+            bytes.length,
+            maxBytes: MediaSizeLimits.postMaxImageBytes,
+            mediaLabel: 'thumbnail',
+          );
+          if (tooLarge != null) {
+            if (!mounted) return;
+            ScaffoldMessenger.of(
+              context,
+            ).showSnackBar(SnackBar(content: Text(tooLarge)));
+            return;
+          }
+          setState(() => _thumbnailBytes = bytes);
+          return;
+        }
+        if (rejectOversizedMedia(
+          context,
+          image,
+          maxBytes: MediaSizeLimits.postMaxImageBytes,
+          mediaLabel: 'thumbnail',
+        )) {
+          return;
+        }
         setState(() => _thumbnail = File(image.path));
       }
     } catch (error) {
@@ -213,17 +265,47 @@ class _ReelPublishScreenState extends ConsumerState<ReelPublishScreen> {
       _uploadProgress = 0;
     });
     try {
-      await ref
+      // Web: the video sits behind a blob URL, so fetch the bytes up front.
+      Uint8List? videoBytes;
+      if (kIsWeb) {
+        videoBytes = await readMediaBytes(widget.videoPath!);
+        final tooLarge = MediaSizeGuard.check(
+          videoBytes.length,
+          maxBytes: MediaSizeLimits.reelMaxVideoBytes,
+          mediaLabel: 'video',
+        );
+        if (tooLarge != null) {
+          if (mounted) {
+            setState(() => _uploading = false);
+            ScaffoldMessenger.of(
+              context,
+            ).showSnackBar(SnackBar(content: Text(tooLarge)));
+          }
+          return;
+        }
+      }
+      final durationSeconds =
+          _previewController?.value.isInitialized == true
+          ? _previewController!.value.duration.inSeconds
+          : null;
+
+      final createdReel = await ref
           .read(reelServiceProvider)
           .createReelFromFile(
             videoFile: _preparedVideo ?? File(widget.videoPath!),
+            videoBytes: videoBytes,
+            videoName: widget.videoPath!.split(RegExp(r'[\\/]')).last,
             thumbnailFile: _thumbnail,
+            thumbnailBytes: _thumbnailBytes,
+            durationSeconds: durationSeconds,
             title: _titleController.text.trim(),
             caption: description,
             hashtags: hashtags,
             musicId: widget.musicId,
             musicName: widget.musicName,
             musicArtist: widget.musicArtist,
+            duetOfReelId: widget.duetOfReelId,
+            replyToCommentId: widget.replyToCommentId,
             isPublic: true,
             privacySetting: 'public',
             onUploadProgress: (p) {
@@ -232,7 +314,10 @@ class _ReelPublishScreenState extends ConsumerState<ReelPublishScreen> {
           );
 
       if (!mounted) return;
-      ref.invalidate(reelFeedProvider);
+      // Show the just-published reel at the top of the feed and auto-play it,
+      // instead of reloading (which may not have indexed the new reel yet).
+      ref.read(reelFeedProvider.notifier).prependReel(createdReel);
+      ref.read(reelFocusRequestProvider.notifier).state = createdReel.id;
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(const SnackBar(content: Text('Reel uploaded 🎉')));
@@ -350,14 +435,16 @@ class _ReelPublishScreenState extends ConsumerState<ReelPublishScreen> {
                 color: palette.brandSoft,
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(color: palette.border),
-                image: _thumbnail == null
+                image: _thumbnail == null && _thumbnailBytes == null
                     ? null
                     : DecorationImage(
-                        image: FileImage(_thumbnail!),
+                        image: _thumbnailBytes != null
+                            ? MemoryImage(_thumbnailBytes!)
+                            : FileImage(_thumbnail!),
                         fit: BoxFit.cover,
                       ),
               ),
-              child: _thumbnail == null
+              child: _thumbnail == null && _thumbnailBytes == null
                   ? Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
@@ -380,11 +467,14 @@ class _ReelPublishScreenState extends ConsumerState<ReelPublishScreen> {
                   : null,
             ),
           ),
-          if (_thumbnail != null)
+          if (_thumbnail != null || _thumbnailBytes != null)
             TextButton.icon(
               onPressed: _uploading
                   ? null
-                  : () => setState(() => _thumbnail = null),
+                  : () => setState(() {
+                        _thumbnail = null;
+                        _thumbnailBytes = null;
+                      }),
               icon: const Icon(Icons.close_rounded, size: 16),
               label: const Text('Remove thumbnail'),
               style: TextButton.styleFrom(
@@ -613,12 +703,15 @@ class _ReelPublishScreenState extends ConsumerState<ReelPublishScreen> {
     final palette = context.palette;
     return Row(
       children: [
-        Text(
-          text,
-          style: TextStyle(
-            color: palette.textPrimary,
-            fontWeight: FontWeight.w800,
-            fontSize: 14,
+        Flexible(
+          child: Text(
+            text,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: palette.textPrimary,
+              fontWeight: FontWeight.w800,
+              fontSize: 14,
+            ),
           ),
         ),
         if (optional) ...[

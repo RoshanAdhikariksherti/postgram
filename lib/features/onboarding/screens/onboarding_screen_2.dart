@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:postgram/core/utils/constants.dart' hide AppColors;
 import 'package:postgram/features/authentication/widgets/auth_ui.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 
@@ -10,28 +12,33 @@ class OnboardingScreen2 extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFFBFBFE),
+      backgroundColor: context.palette.background,
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-          child: Column(
+          child: LayoutBuilder(
+            builder: (context, constraints) => SingleChildScrollView(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                child: IntrinsicHeight(
+                  child: Column(
             children: [
               const SizedBox(height: 12),
               // Top Progress: 3 circles connected with lines (2nd circle filled purple)
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  _circleStep(isActive: false, isCompleted: true),
-                  _stepLine(),
-                  _circleStep(isActive: true, isCompleted: false),
-                  _stepLine(),
-                  _circleStep(isActive: false, isCompleted: false),
+                  _circleStep(context, isActive: false, isCompleted: true),
+                  _stepLine(context),
+                  _circleStep(context, isActive: true, isCompleted: false),
+                  _stepLine(context),
+                  _circleStep(context, isActive: false, isCompleted: false),
                 ],
               ),
               const SizedBox(height: 8),
 
               // Central Hero Illustration: Woman sharing world + floating polaroids
-              const Expanded(
+              const Flexible(
                 child: Center(
                   child: _ShareYourWorldIllustration(),
                 ),
@@ -39,14 +46,14 @@ class OnboardingScreen2 extends StatelessWidget {
               const SizedBox(height: 8),
 
               // Title & Subtitle
-              const Text(
+              Text(
                 'Share Your World',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 28,
                   fontWeight: FontWeight.w800,
                   letterSpacing: -0.6,
-                  color: Color(0xFF0F172A),
+                  color: context.palette.textPrimary,
                 ),
               ),
               const SizedBox(height: 12),
@@ -72,8 +79,8 @@ class OnboardingScreen2 extends StatelessWidget {
                 child: ElevatedButton(
                   onPressed: () => context.go('/onboarding/3'),
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF6D28D9),
-                    foregroundColor: Colors.white,
+                    backgroundColor: context.palette.brand,
+                    foregroundColor: context.palette.onBrand,
                     elevation: 0,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(26),
@@ -92,9 +99,13 @@ class OnboardingScreen2 extends StatelessWidget {
 
               // "Skip" Link
               TextButton(
-                onPressed: () => context.go('/login'),
+                onPressed: () async {
+                  final prefs = await SharedPreferences.getInstance();
+                  await prefs.setBool(AppConstants.prefsOnboardingKey, true);
+                  if (context.mounted) context.go('/login');
+                },
                 style: TextButton.styleFrom(
-                  foregroundColor: const Color(0xFF475569),
+                  foregroundColor: context.palette.textSecondary,
                   padding:
                       const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
                 ),
@@ -109,18 +120,23 @@ class OnboardingScreen2 extends StatelessWidget {
               const SizedBox(height: 12),
             ],
           ),
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );
   }
 
-  Widget _circleStep({required bool isActive, required bool isCompleted}) {
+  Widget _circleStep(BuildContext context,
+      {required bool isActive, required bool isCompleted}) {
     if (isActive) {
       return Container(
         width: 18,
         height: 18,
-        decoration: const BoxDecoration(
-          color: Color(0xFF6D28D9),
+        decoration: BoxDecoration(
+          color: context.palette.brand,
           shape: BoxShape.circle,
         ),
       );
@@ -132,20 +148,21 @@ class OnboardingScreen2 extends StatelessWidget {
         color: Colors.transparent,
         shape: BoxShape.circle,
         border: Border.all(
-          color:
-              isCompleted ? const Color(0xFF6D28D9) : const Color(0xFFCBD5E1),
+          color: isCompleted
+              ? context.palette.brand
+              : context.palette.borderStrong,
           width: 2.0,
         ),
       ),
     );
   }
 
-  Widget _stepLine() {
+  Widget _stepLine(BuildContext context) {
     return Container(
       width: 38,
       height: 2,
       margin: const EdgeInsets.symmetric(horizontal: 4),
-      color: const Color(0xFFCBD5E1),
+      color: context.palette.borderStrong,
     );
   }
 }

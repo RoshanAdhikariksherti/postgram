@@ -58,10 +58,28 @@ class _HomePopularAccounts extends ConsumerState<HomePopularAccounts> {
       final notifier = ref.read(followUserProvider.notifier);
       if (wasFollowing) {
         await notifier.unfollowUser(uid);
-        setState(() => _isFollowing[uid] = false);
+        if (mounted) setState(() => _isFollowing[uid] = false);
       } else {
-        await notifier.followUser(uid);
-        setState(() => _isFollowing[uid] = true);
+        final outcome = await notifier.followUser(uid);
+        if (!mounted) return;
+        if (outcome == FollowOutcome.requested) {
+          _isFollowing.remove(uid);
+          _requested.add(uid);
+          setState(() {});
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Follow request sent')),
+          );
+        } else {
+          _requested.remove(uid);
+          setState(() => _isFollowing[uid] = true);
+        }
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() => _isFollowing.remove(uid));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not update follow: $error')),
+        );
       }
     } finally {
       if (mounted) setState(() => _doneUids.remove(uid));
@@ -69,6 +87,28 @@ class _HomePopularAccounts extends ConsumerState<HomePopularAccounts> {
   }
 
   final Map<String, bool> _isFollowing = {};
+  final Set<String> _requested = {};
+
+  Future<void> _cancel(String uid) async {
+    if (uid.isEmpty || _doneUids.contains(uid)) return;
+    setState(() => _doneUids.add(uid));
+    try {
+      await ref.read(followUserProvider.notifier).cancelFollowRequest(uid);
+      if (!mounted) return;
+      setState(() => _requested.remove(uid));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Follow request cancelled')),
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not cancel request: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _doneUids.remove(uid));
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -77,6 +117,9 @@ class _HomePopularAccounts extends ConsumerState<HomePopularAccounts> {
     final accountsAsync = ref.watch(popularAccountsProvider);
     final followingUids =
         ref.watch(followingUidsProvider).valueOrNull ?? const <String>{};
+    final sentRequests =
+        ref.watch(sentFollowRequestsProvider).valueOrNull ??
+        const <String>{};
 
     return Container(
       color: palette.background,
@@ -105,11 +148,14 @@ class _HomePopularAccounts extends ConsumerState<HomePopularAccounts> {
                   ),
                 ),
                 const SizedBox(width: DesignTokens.space2),
-                Text(
-                  'Popular Accounts',
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    color: palette.textPrimary,
-                    fontWeight: FontWeight.w800,
+                Flexible(
+                  child: Text(
+                    'Popular Accounts',
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      color: palette.textPrimary,
+                      fontWeight: FontWeight.w800,
+                    ),
                   ),
                 ),
                 const Spacer(),
@@ -148,11 +194,17 @@ class _HomePopularAccounts extends ConsumerState<HomePopularAccounts> {
                     final isFollowing =
                         _isFollowing[account.uid] ??
                         followingUids.contains(account.uid);
+                    final requested =
+                        _requested.contains(account.uid) ||
+                        sentRequests.contains(account.uid);
                     return _AccountCard(
                       account: account,
                       isFollowing: isFollowing,
+                      requested: requested,
                       pending: _doneUids.contains(account.uid),
-                      onToggle: () => _toggle(account.uid, isFollowing),
+                      onToggle: () => requested
+                          ? _cancel(account.uid)
+                          : _toggle(account.uid, isFollowing),
                     );
                   },
                 );
@@ -259,11 +311,13 @@ class _AccountCard extends StatelessWidget {
     required this.isFollowing,
     required this.pending,
     required this.onToggle,
+    this.requested = false,
   });
 
   final PopularAccount account;
   final bool isFollowing;
   final bool pending;
+  final bool requested;
   final VoidCallback onToggle;
 
   @override
@@ -322,8 +376,10 @@ class _AccountCard extends StatelessWidget {
                   minimumSize: const Size(0, 28),
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   padding: const EdgeInsets.symmetric(horizontal: 8),
-                  backgroundColor: isFollowing ? palette.subtle : palette.brand,
-                  foregroundColor: isFollowing
+                  backgroundColor: (isFollowing || requested)
+                      ? palette.subtle
+                      : palette.brand,
+                  foregroundColor: (isFollowing || requested)
                       ? palette.textPrimary
                       : palette.onBrand,
                   shape: const StadiumBorder(),
@@ -332,7 +388,11 @@ class _AccountCard extends StatelessWidget {
                     fontWeight: FontWeight.w700,
                   ),
                 ),
-                child: Text(isFollowing ? 'Following' : 'Follow'),
+                child: Text(
+                  requested
+                      ? 'Requested'
+                      : (isFollowing ? 'Following' : 'Follow'),
+                ),
               ),
             ),
           ],

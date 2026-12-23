@@ -11,7 +11,9 @@ import 'package:intl/intl.dart';
 import '../models/media_item_model.dart';
 import '../repositories/media_library_repository.dart';
 import 'media_viewer_screen.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
+import 'package:postgram/core/widgets/media_size_guard.dart';
 
 const _violet = Color(0xFF6425ED);
 const _ink = Color(0xFF17143B);
@@ -21,8 +23,39 @@ const _surface = Color(0xFFF6F5FC);
 
 String? get _currentUid => FirebaseAuth.instance.currentUser?.uid;
 
-Future<List<XFile>> _pickMedia() async {
-  return ImagePicker().pickMultipleMedia();
+Future<List<XFile>> _pickMedia(BuildContext context) async {
+  final picked = await ImagePicker().pickMultipleMedia();
+  if (!context.mounted || picked.isEmpty) return const [];
+  final valid = <XFile>[];
+  for (final file in picked) {
+    final lower = file.name.toLowerCase();
+    final isVideo = (file.mimeType?.startsWith('video/') ?? false) ||
+        lower.endsWith('.mp4') ||
+        lower.endsWith('.mov') ||
+        lower.endsWith('.mkv') ||
+        lower.endsWith('.webm');
+    final isAudio = (file.mimeType?.startsWith('audio/') ?? false) ||
+        lower.endsWith('.mp3') ||
+        lower.endsWith('.m4a') ||
+        lower.endsWith('.wav') ||
+        lower.endsWith('.aac');
+    final maxBytes = isVideo
+        ? MediaSizeLimits.postMaxVideoBytes
+        : isAudio
+        ? MediaSizeLimits.libraryMaxAudioBytes
+        : MediaSizeLimits.postMaxImageBytes;
+    final label = isVideo ? 'video' : isAudio ? 'audio file' : 'photo';
+    if (rejectOversizedMedia(
+      context,
+      file,
+      maxBytes: maxBytes,
+      mediaLabel: label,
+    )) {
+      continue;
+    }
+    valid.add(file);
+  }
+  return valid;
 }
 
 void _showMediaError(BuildContext context, Object error) {
@@ -97,7 +130,7 @@ class _MediaLibraryScreenState extends State<MediaLibraryScreen> {
     final uid = _currentUid;
     if (uid == null) return;
     try {
-      final files = await _pickMedia();
+      final files = await _pickMedia(context);
       if (!mounted || files.isEmpty) return;
       MediaUploadQueue.instance.addFiles(uid, files);
       context.push('/media/uploads');
@@ -751,7 +784,7 @@ class UploadManagerScreen extends StatelessWidget {
     final uid = _currentUid;
     if (uid == null) return;
     try {
-      final files = await _pickMedia();
+      final files = await _pickMedia(context);
       if (files.isNotEmpty) MediaUploadQueue.instance.addFiles(uid, files);
     } catch (error) {
       if (context.mounted) _showMediaError(context, error);

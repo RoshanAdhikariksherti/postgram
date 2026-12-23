@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
+import 'package:postgram/core/widgets/media_size_guard.dart';
 
 /// Lets the user pick a real video from the device gallery, then continues to
 /// the video editor with that file.
@@ -28,6 +30,14 @@ class _SelectVideoScreenState extends State<SelectVideoScreen> {
     try {
       final picked = await ImagePicker().pickVideo(source: ImageSource.gallery);
       if (picked != null && mounted) {
+        if (rejectOversizedMedia(
+          context,
+          picked,
+          maxBytes: MediaSizeLimits.postMaxVideoBytes,
+          mediaLabel: 'video',
+        )) {
+          return;
+        }
         setState(() => _video = File(picked.path));
       }
     } catch (_) {
@@ -80,12 +90,16 @@ class _SelectVideoScreenState extends State<SelectVideoScreen> {
                       ),
                     ),
                   ),
-                  const Text(
-                    'Select Video',
-                    style: TextStyle(
-                      color: _ink,
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
+                  const Expanded(
+                    child: Text(
+                      'Select Video',
+                      textAlign: TextAlign.center,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: _ink,
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
                   GestureDetector(

@@ -22,6 +22,8 @@ class SessionsStatisticsScreen extends StatefulWidget {
 class _SessionsStatisticsScreenState extends State<SessionsStatisticsScreen> {
   final _cubit = SessionsCubit();
   SessionStatistics? _statistics;
+  List<SessionModel> _recentSessions = const [];
+  String? _error;
 
   @override
   void initState() {
@@ -36,8 +38,24 @@ class _SessionsStatisticsScreenState extends State<SessionsStatisticsScreen> {
   }
 
   Future<void> _loadStatistics() async {
-    _statistics = await _cubit.getStatistics();
-    setState(() {});
+    if (mounted) setState(() => _error = null);
+    try {
+      final results = await Future.wait([
+        _cubit.getStatistics(),
+        _cubit.getAllSessions(),
+      ]);
+      final stats = results[0] as SessionStatistics?;
+      final sessions = (results[1] as List<SessionModel>)
+        ..sort((a, b) => b.lastActiveAt.compareTo(a.lastActiveAt));
+      if (!mounted) return;
+      setState(() {
+        _statistics = stats;
+        _recentSessions = sessions.take(10).toList();
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _error = error.toString());
+    }
   }
 
   @override
@@ -52,9 +70,30 @@ class _SessionsStatisticsScreenState extends State<SessionsStatisticsScreen> {
             showBackButton: true,
             title: 'Session Statistics',
           ),
-          body: _statistics == null
-              ? const PostgramLoadingIndicator()
-              : _buildContent(),
+          body: _error != null
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text('Could not load statistics: $_error',
+                            textAlign: TextAlign.center),
+                        const SizedBox(height: 12),
+                        FilledButton(
+                          onPressed: _loadStatistics,
+                          child: const Text('Retry'),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : _statistics == null
+                  ? const PostgramLoadingIndicator()
+                  : RefreshIndicator(
+                      onRefresh: _loadStatistics,
+                      child: _buildContent(),
+                    ),
         ),
       ),
     );
@@ -62,7 +101,7 @@ class _SessionsStatisticsScreenState extends State<SessionsStatisticsScreen> {
 
   Widget _buildContent() {
     return SingleChildScrollView(
-      physics: const BouncingScrollPhysics(),
+      physics: const AlwaysScrollableScrollPhysics(),
       child: Padding(
         padding: const EdgeInsets.all(AppSpacing.md),
         child: Column(
@@ -351,26 +390,58 @@ class _SessionsStatisticsScreenState extends State<SessionsStatisticsScreen> {
   }
 
   Widget _buildTimelineSection() {
-    // This would typically show a chart or timeline
-    // For now, we'll show a simple list of sessions by date
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Session Timeline',
+          'Recent Session Timeline',
           style: Theme.of(
             context,
           ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
         ),
         const SizedBox(height: AppSpacing.md),
-        Text(
-          'Sessions are created and expire over time. '
-          'Use the session list to see detailed information about each session.',
-          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-            color: Theme.of(context).disabledColor,
-          ),
-        ),
+        if (_recentSessions.isEmpty)
+          Text(
+            'No session records found.',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).disabledColor,
+            ),
+          )
+        else
+          for (final session in _recentSessions)
+            Card(
+              elevation: 0,
+              margin: const EdgeInsets.only(bottom: AppSpacing.xs),
+              child: ListTile(
+                dense: true,
+                leading: Icon(
+                  session.isRevoked
+                      ? Icons.cancel_outlined
+                      : Icons.devices_rounded,
+                  color: session.isRevoked
+                      ? context.palette.negative
+                      : Theme.of(context).colorScheme.primary,
+                ),
+                title: Text(
+                  session.deviceName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  '${session.platform} · Last active ${_formatDate(session.lastActiveAt)}',
+                ),
+                trailing: Text(
+                  session.isRevoked ? 'Ended' : 'Active',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: session.isRevoked
+                        ? context.palette.negative
+                        : context.palette.positive,
+                  ),
+                ),
+              ),
+            ),
       ],
     );
   }

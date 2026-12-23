@@ -3,6 +3,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:postgram/core/services/storage/cloudinary_admin_client.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
 import 'package:postgram/core/services/storage/media_storage_service.dart';
 import 'package:postgram/features/story_highlights/models/story_highlight_model.dart';
 
@@ -83,6 +84,7 @@ class StoryHighlightRepository {
         folder: 'story_highlights/$_currentUserId',
         fileName:
             '${DateTime.now().millisecondsSinceEpoch}_${imageFile.path.split('/').last}',
+        maxBytes: MediaSizeLimits.postMaxImageBytes,
       );
       return result.url;
     } catch (e) {

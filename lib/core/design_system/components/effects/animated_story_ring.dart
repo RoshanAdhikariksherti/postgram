@@ -287,7 +287,6 @@ class _MultiStoryRingState extends State<MultiStoryRing>
 
   @override
   Widget build(BuildContext context) {
-    final palette = context.palette;
     final colors = widget.colors ??
         [
           PostgramColors.primaryViolet,
@@ -295,7 +294,6 @@ class _MultiStoryRingState extends State<MultiStoryRing>
           PostgramColors.secondaryViolet,
         ];
 
-    final unviewedCount = (widget.storyCount - widget.viewedCount).clamp(0, widget.storyCount);
     final progress = widget.storyCount > 0 ? widget.viewedCount / widget.storyCount : 0.0;
 
     return GestureDetector(
@@ -352,7 +350,6 @@ class _MultiStoryRingPainter extends CustomPainter {
 
     // Draw background ring segments
     final segmentAngle = 2 * math.pi / storyCount;
-    final viewedAngle = segmentAngle * viewedCount * progress;
 
     // Background ring
     final bgPaint = Paint()

@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
+import 'package:postgram/core/analytics/event_tracker.dart';
 import 'package:postgram/core/widgets/avatar_widget.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 import 'package:postgram/features/followers/repositories/follow_repository.dart';
@@ -60,6 +61,19 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
   void initState() {
     super.initState();
     _tabController = TabController(length: 4, vsync: this);
+    // Feed-ranking event: visiting ANOTHER user's profile (spec §3). Logged once
+    // per screen instance; self-visits are not counted.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final viewer = ref.read(currentProfileUserIdProvider);
+      if (viewer != null && viewer.isNotEmpty && viewer != widget.uid) {
+        ref.read(eventTrackerProvider).logAndFlush(
+              FeedEventType.profileVisit,
+              widget.uid,
+              'profile',
+            );
+      }
+    });
   }
 
   @override
@@ -586,7 +600,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: ElevatedButton(
-                        onPressed: () => context.go('/edit-profile'),
+                        onPressed: () => context.push('/edit-profile'),
                         style: ElevatedButton.styleFrom(
                           backgroundColor: Colors.transparent,
                           shadowColor: Colors.transparent,
@@ -646,7 +660,14 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                   child: SizedBox(
                     height: 44,
                     child: OutlinedButton.icon(
-                      onPressed: () => context.push('/messaging/new-chat'),
+                      onPressed: () => context.push(
+                        '/messaging/new-chat',
+                        extra: {
+                          'targetUid': profile.uid,
+                          'targetName': profile.displayName,
+                          'targetPhotoUrl': profile.photoUrl,
+                        },
+                      ),
                       icon: const Icon(
                         Icons.chat_bubble_outline_rounded,
                         size: 18,
@@ -1359,8 +1380,23 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                         'displayName': profile.displayName,
                         'avatarUrl': profile.photoUrl,
                         'postsCount': profile.postsCount,
-                        'followersCount': profile.followersCount,
-                        'followingCount': profile.followingCount,
+                        // Pass the same live follower/following counts the
+                        // header shows (not the denormalized fields) so the
+                        // media screen's fallback frame can never disagree.
+                        'followersCount':
+                            ref
+                                .watch(
+                                  profileFollowersCountProvider(widget.uid),
+                                )
+                                .valueOrNull ??
+                            profile.followersCount,
+                        'followingCount':
+                            ref
+                                .watch(
+                                  profileFollowingCountProvider(widget.uid),
+                                )
+                                .valueOrNull ??
+                            profile.followingCount,
                         'mediaCount': media.length,
                       },
                     ),

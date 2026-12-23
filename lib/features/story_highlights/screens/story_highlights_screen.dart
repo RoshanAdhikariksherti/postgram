@@ -5,6 +5,8 @@ import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
+import 'package:postgram/core/widgets/media_size_guard.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 import 'package:postgram/features/stories/repositories/stories_repository.dart';
 import 'package:postgram/features/story_highlights/screens/new_highlight_screen.dart';
@@ -504,7 +506,15 @@ class _HighlightEditorState extends ConsumerState<_HighlightEditor> {
     if (source == null) return;
     final picked =
         await ImagePicker().pickImage(source: source, imageQuality: 85);
-    if (picked == null) return;
+    if (picked == null || !mounted) return;
+    if (rejectOversizedMedia(
+      context,
+      picked,
+      maxBytes: MediaSizeLimits.postMaxImageBytes,
+      mediaLabel: 'cover photo',
+    )) {
+      return;
+    }
     try {
       final url = await ref
           .read(storyHighlightRepositoryProvider)

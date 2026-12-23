@@ -670,7 +670,7 @@ class _ScheduledPostsScreenState extends ConsumerState<ScheduledPostsScreen> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return GestureDetector(
-      onTap: () => context.push('/create-post', extra: {'post': post}),
+      onTap: () => _showEditScheduledDialog(context, post),
       child: Container(
       padding: const EdgeInsets.symmetric(
         horizontal: PostgramSpacing.space3,
@@ -769,8 +769,9 @@ class _ScheduledPostsScreenState extends ConsumerState<ScheduledPostsScreen> {
                   ),
                   onTap: () {
                     Navigator.pop(context);
-                    // Navigate to edit post
-                    context.push('/create-post', extra: {'post': post});
+                    // Edit the scheduled post (caption + time) against the
+                    // real backend instead of opening a blank composer.
+                    _showEditScheduledDialog(context, post);
                   },
                 ),
                 // Delete option
@@ -815,6 +816,156 @@ class _ScheduledPostsScreenState extends ConsumerState<ScheduledPostsScreen> {
         );
       },
     );
+  }
+
+  void _showEditScheduledDialog(BuildContext context, PostModel post) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final controller = TextEditingController(text: post.content);
+    var scheduledFor =
+        post.scheduledFor ?? post.createdAt.add(const Duration(days: 1));
+    var saving = false;
+
+    showDialog(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            Future<void> pickDate() async {
+              final date = await showDatePicker(
+                context: context,
+                initialDate: scheduledFor.isAfter(DateTime.now())
+                    ? scheduledFor
+                    : DateTime.now().add(const Duration(days: 1)),
+                firstDate: DateTime.now(),
+                lastDate: DateTime.now().add(const Duration(days: 365 * 2)),
+              );
+              if (date == null) return;
+              if (!dialogContext.mounted) return;
+              final time = await showTimePicker(
+                context: dialogContext,
+                initialTime: TimeOfDay.fromDateTime(scheduledFor),
+              );
+              if (time == null) return;
+              setSheetState(() {
+                scheduledFor = DateTime(
+                  date.year,
+                  date.month,
+                  date.day,
+                  time.hour,
+                  time.minute,
+                );
+              });
+            }
+
+            Future<void> save() async {
+              if (saving) return;
+              setSheetState(() => saving = true);
+              try {
+                await ref
+                    .read(scheduledPostsRepositoryProvider)
+                    .editScheduledPost(
+                      postId: post.id,
+                      content: controller.text.trim(),
+                      scheduledFor: scheduledFor,
+                    );
+                if (dialogContext.mounted) {
+                  ScaffoldMessenger.of(dialogContext).showSnackBar(
+                    const SnackBar(
+                      content: Text('Scheduled post updated'),
+                      backgroundColor: Color(0xFF16A34A),
+                    ),
+                  );
+                  Navigator.pop(dialogContext);
+                }
+              } catch (e) {
+                setSheetState(() => saving = false);
+                if (dialogContext.mounted) {
+                  ScaffoldMessenger.of(dialogContext).showSnackBar(
+                    SnackBar(
+                      content: Text('Failed to update: $e'),
+                      backgroundColor: context.palette.negative,
+                    ),
+                  );
+                }
+              }
+            }
+
+            return AlertDialog(
+              backgroundColor: isDark
+                  ? context.palette.surface
+                  : context.palette.card,
+              title: Text(
+                'Edit Scheduled Post',
+                style: PostgramTypography.heading3Style(
+                  context,
+                  color: context.palette.textPrimary,
+                ),
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: controller,
+                    maxLines: 4,
+                    style: TextStyle(color: context.palette.textPrimary),
+                    decoration: const InputDecoration(
+                      labelText: 'Caption',
+                      border: OutlineInputBorder(),
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 10),
+                    ),
+                  ),
+                  const SizedBox(height: PostgramSpacing.space3),
+                  InkWell(
+                    onTap: pickDate,
+                    child: InputDecorator(
+                      decoration: const InputDecoration(
+                        labelText: 'Scheduled for',
+                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.schedule),
+                      ),
+                      child: Text(
+                        _formatScheduledDate(scheduledFor),
+                        style: TextStyle(
+                          color: context.palette.textPrimary,
+                          fontSize: 14,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext),
+                  child: Text(
+                    'Cancel',
+                    style: TextStyle(color: context.palette.textMuted),
+                  ),
+                ),
+                TextButton(
+                  onPressed: saving ? null : save,
+                  child: saving
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Text(
+                          'Save',
+                          style: TextStyle(
+                            color: context.palette.brand,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    ).then((_) => controller.dispose());
   }
 
   void _showDeleteConfirmation(BuildContext context, PostModel post) {

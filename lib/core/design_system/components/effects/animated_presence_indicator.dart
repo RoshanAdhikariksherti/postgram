@@ -67,12 +67,10 @@ class _AnimatedPresenceIndicatorState extends State<AnimatedPresenceIndicator>
   );
 
   bool _pulseRunning = false;
-  PresenceStatus _previousStatus = PresenceStatus.offline;
 
   @override
   void initState() {
     super.initState();
-    _previousStatus = widget.status;
     _updateAnimations();
   }
 
@@ -93,7 +91,6 @@ class _AnimatedPresenceIndicatorState extends State<AnimatedPresenceIndicator>
   void didUpdateWidget(AnimatedPresenceIndicator oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.status != widget.status) {
-      _previousStatus = oldWidget.status;
       _updateAnimations();
     }
   }

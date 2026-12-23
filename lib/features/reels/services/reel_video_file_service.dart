@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -8,6 +9,20 @@ import 'package:path_provider/path_provider.dart';
 /// use this stable local copy instead.
 class ReelVideoFileService {
   const ReelVideoFileService._();
+
+  /// Prepares a picked video for publishing. On web there is no local file
+  /// system, so the picker's blob URL is passed through unchanged (bytes are
+  /// read with the Fetch API at upload time).
+  static Future<XFile> prepareForPublish(XFile source) async {
+    if (kIsWeb) return source;
+    final copy = await makeLocalCopy(source);
+    return XFile(
+      copy.path,
+      name: source.name,
+      mimeType: source.mimeType,
+      length: await copy.length(),
+    );
+  }
 
   static Future<File> makeLocalCopy(XFile source) async {
     final temporaryDirectory = await getTemporaryDirectory();

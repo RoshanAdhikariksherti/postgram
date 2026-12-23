@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:postgram/core/design_system/components/postgram_nav_bar.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 import 'package:postgram/features/discovery/models/user_suggestion_model.dart';
 import 'package:postgram/features/discovery/providers/discovery_provider.dart';
@@ -20,28 +19,64 @@ class _SuggestedForYouScreenState extends ConsumerState<SuggestedForYouScreen> {
   final Map<String, bool> _followOverrides = {};
   final Set<String> _pending = {};
   final Set<String> _dismissed = {};
+  final Set<String> _requested = {};
 
   Future<void> _toggleFollow(
     UserSuggestionModel user,
     bool wasFollowing,
   ) async {
     if (_pending.contains(user.id)) return;
-    setState(() {
-      _pending.add(user.id);
-      _followOverrides[user.id] = !wasFollowing;
-    });
+    setState(() => _pending.add(user.id));
     try {
       final notifier = ref.read(followUserProvider.notifier);
       if (wasFollowing) {
         await notifier.unfollowUser(user.id);
+        if (mounted) setState(() => _followOverrides[user.id] = false);
       } else {
-        await notifier.followUser(user.id);
+        final outcome = await notifier.followUser(user.id);
+        if (!mounted) return;
+        if (outcome == FollowOutcome.requested) {
+          _followOverrides.remove(user.id);
+          _requested.add(user.id);
+          setState(() {});
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Follow request sent')),
+          );
+        } else {
+          _requested.remove(user.id);
+          setState(() => _followOverrides[user.id] = true);
+        }
       }
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        _followOverrides[user.id] = wasFollowing;
+        _followOverrides.remove(user.id);
+        _requested.remove(user.id);
       });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not update follow right now')),
+      );
+    } finally {
+      if (mounted) setState(() => _pending.remove(user.id));
+    }
+  }
+
+  Future<void> _cancel(UserSuggestionModel user) async {
+    if (_pending.contains(user.id)) return;
+    setState(() => _pending.add(user.id));
+    try {
+      await ref.read(followUserProvider.notifier).cancelFollowRequest(user.id);
+      if (!mounted) return;
+      setState(() => _requested.remove(user.id));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Follow request cancelled')),
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not cancel request')),
+        );
+      }
     } finally {
       if (mounted) setState(() => _pending.remove(user.id));
     }
@@ -53,6 +88,9 @@ class _SuggestedForYouScreenState extends ConsumerState<SuggestedForYouScreen> {
     final suggestionsAsync = ref.watch(userSuggestionsProvider);
     final followingUids =
         ref.watch(followingUidsProvider).valueOrNull ?? const <String>{};
+    final sentRequests =
+        ref.watch(sentFollowRequestsProvider).valueOrNull ??
+        const <String>{};
 
     return Scaffold(
       backgroundColor: context.palette.background,
@@ -181,6 +219,9 @@ class _SuggestedForYouScreenState extends ConsumerState<SuggestedForYouScreen> {
                     final isFollowing =
                         _followOverrides[user.id] ??
                         followingUids.contains(user.id);
+                    final requested =
+                        _requested.contains(user.id) ||
+                        sentRequests.contains(user.id);
                     return Container(
                       margin: const EdgeInsets.only(bottom: 14),
                       padding: const EdgeInsets.all(16),
@@ -255,6 +296,17 @@ class _SuggestedForYouScreenState extends ConsumerState<SuggestedForYouScreen> {
                                         ],
                                       ],
                                     ),
+                                    if (user.matchReasonLabel != null)
+                                      Text(
+                                        user.matchReasonLabel!,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Color(0xFF6425ED),
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
                                     Text(
                                       '${user.connectionCount} followers',
                                       style: TextStyle(
@@ -293,12 +345,14 @@ class _SuggestedForYouScreenState extends ConsumerState<SuggestedForYouScreen> {
                                 child: ElevatedButton(
                                   onPressed: _pending.contains(user.id)
                                       ? null
-                                      : () => _toggleFollow(user, isFollowing),
+                                      : () => requested
+                                            ? _cancel(user)
+                                            : _toggleFollow(user, isFollowing),
                                   style: ElevatedButton.styleFrom(
-                                    backgroundColor: isFollowing
+                                    backgroundColor: (isFollowing || requested)
                                         ? const Color(0xFFEDE9FE)
                                         : primaryViolet,
-                                    foregroundColor: isFollowing
+                                    foregroundColor: (isFollowing || requested)
                                         ? primaryViolet
                                         : Colors.white,
                                     elevation: 0,
@@ -307,7 +361,9 @@ class _SuggestedForYouScreenState extends ConsumerState<SuggestedForYouScreen> {
                                     ),
                                   ),
                                   child: Text(
-                                    isFollowing ? 'Following' : 'Follow',
+                                    requested
+                                        ? 'Requested'
+                                        : (isFollowing ? 'Following' : 'Follow'),
                                   ),
                                 ),
                               ),
@@ -333,23 +389,6 @@ class _SuggestedForYouScreenState extends ConsumerState<SuggestedForYouScreen> {
                 ),
             ],
           );
-        },
-      ),
-      bottomNavigationBar: PostgramNavBar(
-        activeIndex: 1,
-        onSelected: (index) {
-          switch (index) {
-            case 0:
-              context.go('/home');
-            case 1:
-              context.go('/reels');
-            case 2:
-              context.go('/live');
-            case 3:
-              context.go('/messaging');
-            case 4:
-              context.go('/profile');
-          }
         },
       ),
     );

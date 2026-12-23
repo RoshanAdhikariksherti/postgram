@@ -11,11 +11,37 @@ import 'package:postgram/features/posts/repositories/reposts_repository.dart';
 import 'package:postgram/shared/models/post_model.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 
+final _repostOriginalPostProvider =
+    FutureProvider.autoDispose.family<PostModel?, String>((ref, postId) {
+  if (postId.isEmpty) return Future.value(null);
+  return ref.read(repostsRepositoryProvider).getOriginalPost(postId);
+});
+
+final _repostCountProvider = StreamProvider.autoDispose.family<int, String>((
+  ref,
+  postId,
+) {
+  if (postId.isEmpty) return Stream.value(0);
+  return ref.read(repostsRepositoryProvider).getRepostCount(postId);
+});
+
+final _repostsListProvider =
+    StreamProvider.autoDispose.family<List<RepostInfo>, String>((ref, postId) {
+  if (postId.isEmpty) return Stream.value(const []);
+  return ref.read(repostsRepositoryProvider).getRepostsForPost(postId);
+});
+
+final _quotePostsListProvider =
+    StreamProvider.autoDispose.family<List<PostModel>, String>((ref, postId) {
+  if (postId.isEmpty) return Stream.value(const []);
+  return ref.read(repostsRepositoryProvider).getQuotePostsForPost(postId);
+});
+
 /// Screen for viewing reposts of a post
 class RepostsScreen extends ConsumerStatefulWidget {
   final String postId;
 
-  const RepostsScreen({super.key, this.postId = 'preview_reposts_post'});
+  const RepostsScreen({super.key, this.postId = ''});
 
   @override
   ConsumerState<RepostsScreen> createState() => _RepostsScreenState();
@@ -24,6 +50,8 @@ class RepostsScreen extends ConsumerStatefulWidget {
 class _RepostsScreenState extends ConsumerState<RepostsScreen> {
   // Tab index: 0 = Reposts, 1 = Quote Posts
   int _selectedTabIndex = 0;
+  final Map<String, bool> _followOverrides = {};
+  final Set<String> _followBusy = {};
 
   @override
   Widget build(BuildContext context) {
@@ -59,10 +87,10 @@ class _RepostsScreenState extends ConsumerState<RepostsScreen> {
             ),
             actions: [
               IconButton(
-                icon: const Icon(Icons.more_vert_rounded, size: 24),
-                onPressed: () {
-                  // Open menu
-                },
+                icon: const Icon(Icons.share_outlined, size: 22),
+                onPressed: widget.postId.isEmpty
+                    ? null
+                    : () => copyShareLink(context, '/post/${widget.postId}'),
               ),
             ],
           ),
@@ -141,21 +169,24 @@ class _RepostsScreenState extends ConsumerState<RepostsScreen> {
                           : (context.palette.textMuted),
                     ),
                     const SizedBox(width: PostgramSpacing.space1),
-                    Text(
-                      'Reposts',
-                      style: PostgramTypography.labelStyle(
+                    Flexible(
+                      child: Text(
+                        'Reposts',
+                        overflow: TextOverflow.ellipsis,
+                        style: PostgramTypography.labelStyle(
                         context,
                         color: _selectedTabIndex == 0
                             ? context.palette.card
                             : (context.palette.textMuted),
-                      ),
+                       ),
+                     ),
                     ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          // Quote Posts tab
+                   ],
+                 ),
+               ),
+             ),
+           ),
+           // Quote Posts tab
           Expanded(
             child: GestureDetector(
               onTap: () {
@@ -185,13 +216,16 @@ class _RepostsScreenState extends ConsumerState<RepostsScreen> {
                           : (context.palette.textMuted),
                     ),
                     const SizedBox(width: PostgramSpacing.space1),
-                    Text(
-                      'Quote Posts',
-                      style: PostgramTypography.labelStyle(
-                        context,
-                        color: _selectedTabIndex == 1
-                            ? context.palette.card
-                            : (context.palette.textMuted),
+                    Flexible(
+                      child: Text(
+                        'Quote Posts',
+                        overflow: TextOverflow.ellipsis,
+                        style: PostgramTypography.labelStyle(
+                          context,
+                          color: _selectedTabIndex == 1
+                              ? context.palette.card
+                              : (context.palette.textMuted),
+                        ),
                       ),
                     ),
                   ],
@@ -210,11 +244,7 @@ class _RepostsScreenState extends ConsumerState<RepostsScreen> {
     return Consumer(
       builder: (context, ref, child) {
         final originalPostAsync = ref.watch(
-          FutureProvider<PostModel?>((ref) {
-            return ref
-                .read(repostsRepositoryProvider)
-                .getOriginalPost(widget.postId);
-          }),
+          _repostOriginalPostProvider(widget.postId),
         );
 
         return originalPostAsync.when(
@@ -417,19 +447,7 @@ class _RepostsScreenState extends ConsumerState<RepostsScreen> {
                                 ],
                               ),
                             ),
-                          Positioned(
-                            bottom: PostgramSpacing.space3,
-                            left: PostgramSpacing.space3,
-                            right: PostgramSpacing.space3,
-                            child: Text(
-                              'Building a brighter tomorrow',
-                              style: PostgramTypography.bodyStyle(
-                                context,
-                                color: context.palette.card,
-                              ),
-                              textAlign: TextAlign.center,
-                            ),
-                          ),
+
                         ],
                       ),
                     ),
@@ -447,12 +465,19 @@ class _RepostsScreenState extends ConsumerState<RepostsScreen> {
 
     return Consumer(
       builder: (context, ref, child) {
+        if (_selectedTabIndex == 1) {
+          final quoteCount =
+              ref.watch(_quotePostsListProvider(widget.postId)).valueOrNull?.length ?? 0;
+          return Text(
+            '$quoteCount Quote Post${quoteCount == 1 ? '' : 's'}',
+            style: PostgramTypography.heading2Style(
+              context,
+              color: isDark ? context.palette.card : context.palette.textPrimary,
+            ),
+          );
+        }
         final repostCountAsync = ref.watch(
-          StreamProvider<int>((ref) {
-            return ref
-                .read(repostsRepositoryProvider)
-                .getRepostCount(widget.postId);
-          }),
+          _repostCountProvider(widget.postId),
         );
 
         return repostCountAsync.when(
@@ -460,7 +485,7 @@ class _RepostsScreenState extends ConsumerState<RepostsScreen> {
           error: (error, stack) => const SizedBox.shrink(),
           data: (count) {
             return Text(
-              '${count.toString()} Reposts',
+              '${count.toString()} Repost${count == 1 ? '' : 's'}',
               style: PostgramTypography.heading2Style(
                 context,
                 color: isDark
@@ -475,16 +500,44 @@ class _RepostsScreenState extends ConsumerState<RepostsScreen> {
   }
 
   Widget _buildRepostsList(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
     return Consumer(
       builder: (context, ref, child) {
+        if (_selectedTabIndex == 1) {
+          final quotesAsync = ref.watch(_quotePostsListProvider(widget.postId));
+          return quotesAsync.when(
+            loading: () => Center(
+              child: Padding(
+                padding: EdgeInsets.all(PostgramSpacing.space8),
+                child: CircularProgressIndicator(
+                  valueColor: AlwaysStoppedAnimation<Color>(context.palette.brand),
+                ),
+              ),
+            ),
+            error: (_, __) => Center(
+              child: Padding(
+                padding: const EdgeInsets.all(PostgramSpacing.space8),
+                child: Text(
+                  'Error loading quote posts',
+                  style: PostgramTypography.bodyStyle(
+                    context,
+                    color: context.palette.textMuted,
+                  ),
+                ),
+              ),
+            ),
+            data: (quotes) {
+              if (quotes.isEmpty) {
+                return _buildEmptyState(context, isQuotes: true);
+              }
+              return Column(
+                children: quotes.map((q) => _buildQuoteItem(context, q)).toList(),
+              );
+            },
+          );
+        }
+
         final repostsAsync = ref.watch(
-          StreamProvider<List<RepostInfo>>((ref) {
-            return ref
-                .read(repostsRepositoryProvider)
-                .getRepostsForPost(widget.postId);
-          }),
+          _repostsListProvider(widget.postId),
         );
 
         return repostsAsync.when(
@@ -632,36 +685,108 @@ class _RepostsScreenState extends ConsumerState<RepostsScreen> {
       return const SizedBox.shrink();
     }
 
-    return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: PostgramSpacing.space4,
-        vertical: PostgramSpacing.space2,
-      ),
-      decoration: BoxDecoration(
-        color: repost.isFollowing
-            ? (isDark ? context.palette.elevated : context.palette.surface)
-            : context.palette.brand,
-        borderRadius: BorderRadius.circular(PostgramSpacing.space3),
-        border: Border.all(
-          color: repost.isFollowing
-              ? (context.palette.border)
-              : context.palette.brand,
-          width: 1,
+    final isFollowing = _followOverrides[repost.userId] ?? repost.isFollowing;
+    final busy = _followBusy.contains(repost.userId);
+
+    return GestureDetector(
+      onTap: busy
+          ? null
+          : () async {
+              setState(() {
+                _followBusy.add(repost.userId);
+                _followOverrides[repost.userId] = !isFollowing;
+              });
+              final repo = ref.read(repostsRepositoryProvider);
+              final ok = isFollowing
+                  ? await repo.unfollowUser(repost.userId)
+                  : await repo.followUser(repost.userId);
+              if (mounted) {
+                setState(() {
+                  _followBusy.remove(repost.userId);
+                  if (!ok) _followOverrides[repost.userId] = isFollowing;
+                });
+              }
+            },
+      child: Container(
+        padding: const EdgeInsets.symmetric(
+          horizontal: PostgramSpacing.space4,
+          vertical: PostgramSpacing.space2,
         ),
-      ),
-      child: Text(
-        repost.isFollowing ? 'Following' : 'Follow',
-        style: PostgramTypography.labelStyle(
-          context,
-          color: repost.isFollowing
-              ? (context.palette.textMuted)
-              : context.palette.card,
+        decoration: BoxDecoration(
+          color: isFollowing
+              ? (isDark ? context.palette.elevated : context.palette.surface)
+              : context.palette.brand,
+          borderRadius: BorderRadius.circular(PostgramSpacing.space3),
+          border: Border.all(
+            color: isFollowing
+                ? (context.palette.border)
+                : context.palette.brand,
+            width: 1,
+          ),
+        ),
+        child: Text(
+          isFollowing ? 'Following' : 'Follow',
+          style: PostgramTypography.labelStyle(
+            context,
+            color: isFollowing
+                ? (context.palette.textMuted)
+                : context.palette.card,
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildEmptyState(BuildContext context) {
+  Widget _buildQuoteItem(BuildContext context, PostModel quote) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return GestureDetector(
+      onTap: () => context.push('/post/${quote.id}'),
+      child: Container(
+        margin: const EdgeInsets.only(bottom: PostgramSpacing.space2),
+        padding: const EdgeInsets.all(PostgramSpacing.space3),
+        decoration: BoxDecoration(
+          color: isDark ? context.palette.surface : context.palette.card,
+          borderRadius: BorderRadius.circular(PostgramSpacing.space3),
+          border: Border.all(color: context.palette.border, width: 1),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            AvatarWidget(
+              photoUrl: quote.authorPhotoUrl,
+              name: quote.displayNameOrUsername,
+              radius: 18,
+            ),
+            const SizedBox(width: PostgramSpacing.space3),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${quote.displayNameOrUsername} • ${_formatTimeAgo(quote.createdAt)}',
+                    style: PostgramTypography.labelStyle(
+                      context,
+                      color: context.palette.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    quote.content,
+                    style: PostgramTypography.bodyStyle(
+                      context,
+                      color: context.palette.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEmptyState(BuildContext context, {bool isQuotes = false}) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Container(
@@ -680,7 +805,7 @@ class _RepostsScreenState extends ConsumerState<RepostsScreen> {
           ),
           const SizedBox(height: PostgramSpacing.space4),
           Text(
-            'No reposts yet',
+            isQuotes ? 'No quote posts yet' : 'No reposts yet',
             style: PostgramTypography.heading3Style(
               context,
               color: isDark
@@ -690,7 +815,9 @@ class _RepostsScreenState extends ConsumerState<RepostsScreen> {
           ),
           const SizedBox(height: PostgramSpacing.space1),
           Text(
-            'Be the first to repost this',
+            isQuotes
+                ? 'Be the first to quote this post'
+                : 'Be the first to repost this',
             style: PostgramTypography.bodyStyle(
               context,
               color: context.palette.textMuted,

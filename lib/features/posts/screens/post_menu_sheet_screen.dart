@@ -20,6 +20,32 @@ class _PostMenuSheetScreenState extends State<PostMenuSheetScreen> {
   bool _saved = false;
   bool _busy = false;
 
+  @override
+  void initState() {
+    super.initState();
+    _loadSavedState();
+  }
+
+  Future<void> _loadSavedState() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || _postId.isEmpty) return;
+    try {
+      final doc = await FirebaseFirestore.instance
+          .collection('users')
+          .doc(uid)
+          .collection('bookmarks')
+          .doc(_postId)
+          .get();
+      if (mounted) setState(() => _saved = doc.exists);
+    } catch (_) {}
+  }
+
+  String _fmtCount(int n) {
+    if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(1)}M';
+    if (n >= 1000) return '${(n / 1000).toStringAsFixed(1)}K';
+    return '$n';
+  }
+
   String get _authorHandle => widget.post?.authorUsername.isNotEmpty == true
       ? widget.post!.authorUsername
       : 'user';
@@ -171,12 +197,16 @@ class _PostMenuSheetScreenState extends State<PostMenuSheetScreen> {
                         },
                       ),
                       const SizedBox(width: 4),
-                      const Text(
-                        'Postgram',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 20,
-                          fontWeight: FontWeight.bold,
+                      const SizedBox(width: 4),
+                      const Flexible(
+                        child: Text(
+                          'Postgram',
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
                       const Spacer(),
@@ -249,33 +279,35 @@ class _PostMenuSheetScreenState extends State<PostMenuSheetScreen> {
                         ),
                       ],
                       const SizedBox(height: 10),
-                      const Row(
+                      Row(
                         children: [
-                          Icon(Icons.favorite,
+                          const Icon(Icons.favorite,
                               color: Color(0xFFA855F7), size: 18),
-                          SizedBox(width: 4),
-                          Text('2.4K',
-                              style: TextStyle(
+                          const SizedBox(width: 4),
+                          Text(_fmtCount(widget.post?.likesCount ?? 0),
+                              style: const TextStyle(
                                   color: Colors.white70, fontSize: 11)),
-                          SizedBox(width: 14),
-                          Icon(Icons.chat_bubble_outline,
+                          const SizedBox(width: 14),
+                          const Icon(Icons.chat_bubble_outline,
                               color: Colors.white70, size: 16),
-                          SizedBox(width: 4),
-                          Text('182',
-                              style: TextStyle(
+                          const SizedBox(width: 4),
+                          Text(_fmtCount(widget.post?.commentsCount ?? 0),
+                              style: const TextStyle(
                                   color: Colors.white70, fontSize: 11)),
-                          SizedBox(width: 14),
-                          Icon(Icons.repeat, color: Colors.white70, size: 16),
-                          SizedBox(width: 4),
-                          Text('108',
-                              style: TextStyle(
+                          const SizedBox(width: 14),
+                          const Icon(Icons.repeat, color: Colors.white70, size: 16),
+                          const SizedBox(width: 4),
+                          Text(_fmtCount(widget.post?.repostsCount ?? 0),
+                              style: const TextStyle(
                                   color: Colors.white70, fontSize: 11)),
-                          Spacer(),
-                          Icon(Icons.bookmark,
-                              color: Color(0xFFA855F7), size: 18),
-                          SizedBox(width: 4),
-                          Text('Saved',
-                              style: TextStyle(
+                          const Spacer(),
+                          Icon(
+                              _saved ? Icons.bookmark : Icons.bookmark_border,
+                              color: const Color(0xFFA855F7),
+                              size: 18),
+                          const SizedBox(width: 4),
+                          Text(_saved ? 'Saved' : 'Save',
+                              style: const TextStyle(
                                   color: Color(0xFFA855F7), fontSize: 11)),
                         ],
                       ),
@@ -387,46 +419,57 @@ class _PostMenuSheetScreenState extends State<PostMenuSheetScreen> {
                 padding:
                     const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
                 child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
                   children: [
-                    _navItem(0, Icons.home_filled, 'Home', purpleAccent),
-                    _navItem(
-                        1, Icons.explore_outlined, 'Explore', purpleAccent),
-                    GestureDetector(
-                      onTap: () => setState(() => _bottomNavIndex = 2),
-                      child: Container(
-                        width: 44,
-                        height: 36,
+                    Expanded(
+                        child: _navItem(0, Icons.home_filled, 'Home',
+                            purpleAccent, () => context.go('/home'))),
+                    Expanded(
+                      child: _navItem(1, Icons.explore_outlined, 'Explore',
+                          purpleAccent, () => context.go('/explore')),
+                    ),
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () => context.push('/create-post'),
+                        child: Container(
+                          width: 44,
+                          height: 36,
                         decoration: BoxDecoration(
                           color: purpleAccent,
                           borderRadius: BorderRadius.circular(10),
                         ),
-                        child: const Icon(Icons.add,
-                            color: Colors.white, size: 24),
-                      ),
+                         child: const Icon(Icons.add,
+                             color: Colors.white, size: 24),
+                       ),
+                     ),
                     ),
-                    _navItem(3, Icons.send_outlined, 'Messages', purpleAccent),
-                    GestureDetector(
-                      onTap: () => setState(() => _bottomNavIndex = 4),
-                      child: Container(
-                        width: 28,
-                        height: 28,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: _bottomNavIndex == 4
-                                ? purpleAccent
-                                : Colors.transparent,
-                            width: 2,
+                    Expanded(
+                      child: _navItem(3, Icons.send_outlined, 'Messages',
+                          purpleAccent, () => context.go('/messages')),
+                    ),
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () => context.go('/profile'),
+                        child: Container(
+                          width: 28,
+                          height: 28,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: _bottomNavIndex == 4
+                                  ? purpleAccent
+                                  : Colors.transparent,
+                              width: 2,
+                            ),
+                            color: cardDark,
+                            image: (widget.post?.authorPhotoUrl ?? '')
+                                    .isNotEmpty
+                                ? DecorationImage(
+                                    image: NetworkImage(
+                                        widget.post!.authorPhotoUrl!),
+                                    fit: BoxFit.cover,
+                                  )
+                                : null,
                           ),
-                          color: cardDark,
-                          image: (widget.post?.authorPhotoUrl ?? '').isNotEmpty
-                              ? DecorationImage(
-                                  image: NetworkImage(
-                                      widget.post!.authorPhotoUrl!),
-                                  fit: BoxFit.cover,
-                                )
-                              : null,
                         ),
                       ),
                     ),
@@ -457,12 +500,15 @@ class _PostMenuSheetScreenState extends State<PostMenuSheetScreen> {
         children: [
           Icon(icon, color: color, size: 20),
           const SizedBox(width: 14),
-          Text(
-            text,
-            style: TextStyle(
-              color: color,
-              fontSize: 14,
-              fontWeight: FontWeight.w500,
+          Expanded(
+            child: Text(
+              text,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: color,
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+              ),
             ),
           ),
         ],
@@ -470,10 +516,10 @@ class _PostMenuSheetScreenState extends State<PostMenuSheetScreen> {
     );
   }
 
-  Widget _navItem(int index, IconData icon, String label, Color purplePrimary) {
+  Widget _navItem(int index, IconData icon, String label, Color purplePrimary, VoidCallback onTap) {
     final isSelected = _bottomNavIndex == index;
     return GestureDetector(
-      onTap: () => setState(() => _bottomNavIndex = index),
+      onTap: onTap,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -485,6 +531,9 @@ class _PostMenuSheetScreenState extends State<PostMenuSheetScreen> {
           const SizedBox(height: 2),
           Text(
             label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
             style: TextStyle(
               color: isSelected ? purplePrimary : context.palette.textSecondary,
               fontSize: 10,

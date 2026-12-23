@@ -197,7 +197,9 @@ class FollowingPostCard extends StatelessWidget {
         ),
         child: CircleAvatar(
           radius: 20,
-          backgroundImage: avatarUrl != null ? NetworkImage(avatarUrl!) : null,
+          backgroundImage: avatarUrl != null
+              ? CachedNetworkImageProvider(avatarUrl!, maxWidth: 120, maxHeight: 120)
+              : null,
           backgroundColor: context.palette.surface,
           child: avatarUrl == null
               ? Text(
@@ -378,7 +380,11 @@ class FollowingPostCard extends StatelessWidget {
           CircleAvatar(
             radius: 16,
             backgroundImage: comment.avatarUrl != null
-                ? NetworkImage(comment.avatarUrl!)
+                ? CachedNetworkImageProvider(
+                    comment.avatarUrl!,
+                    maxWidth: 96,
+                    maxHeight: 96,
+                  )
                 : null,
             backgroundColor: context.palette.surface,
             child: comment.avatarUrl == null

@@ -11,6 +11,7 @@ import 'package:postgram/features/audio_library/models/audio_track_model.dart';
 import 'package:postgram/features/audio_library/repositories/audio_library_repository.dart';
 import 'package:postgram/features/audio_library/services/audio_player_service.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
+import 'package:postgram/core/analytics/event_tracker.dart';
 import 'package:postgram/core/widgets/avatar_widget.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 import 'package:postgram/features/followers/repositories/follow_repository.dart';
@@ -53,17 +54,44 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
   String? _activeReelSoundId;
   bool _soundOff = false;
   bool _paused = false;
+
+  /// True while another route (camera / publish / gallery picker / etc.) is
+  /// stacked on top of this feed. Late-completing async tasks must not resume
+  /// playback in the background while this is set.
+  bool _routeCovered = false;
   int _videoRequestId = 0;
+  bool _didRefreshForFocusRequest = false;
   String? _loadingVideoUrl;
   String? _failedVideoUrl;
   bool _hasAutoAdvancedCurrentReel = false;
   bool _autoAdvanceInProgress = false;
   bool _scrubbing = false;
+  bool _didInitialPreload = false;
+
+  /// Web only: set when a reel had to autoplay muted (browser autoplay policy).
+  /// The first user tap/swipe on the feed enables sound.
+  bool _needsUnmuteGesture = false;
   final Set<String> _pendingLikeIds = {};
   Offset? _heartBurstPosition;
   int _heartBurstToken = 0;
   Timer? _heartBurstTimer;
   late ReelFeedType _feedType;
+
+  /// Pre-initialized controllers for the next couple of reels so swiping
+  /// starts playback instantly instead of showing a loading thumbnail.
+  static const int _preloadWindow = 2;
+  final Map<String, VideoPlayerController> _preloadedControllers = {};
+
+  /// Watch-time tracking for the reel currently on screen.
+  String? _watchedReelId;
+  String? _watchedReelCreatorId;
+  int _watchedReelDuration = 0;
+  DateTime? _watchStartedAt;
+
+  /// Duet source playback: the reel playing alongside the current reel.
+  VideoPlayerController? _duetSourceController;
+  String? _duetSourceReelId;
+  final Map<String, String> _duetSourceUrlCache = {};
 
   bool _captionExpanded = false;
   double _playbackSpeed = 1;
@@ -76,6 +104,8 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
     super.initState();
     _feedType = ref.read(reelFeedTypeProvider);
     WidgetsBinding.instance.addObserver(this);
+    // If a reel was just published, auto-play it as soon as the feed renders.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _consumeFocusRequest());
   }
 
   @override
@@ -85,6 +115,14 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
     _heartBurstTimer?.cancel();
     _controller?.removeListener(_handleVideoProgress);
     _controller?.dispose();
+    for (final c in _preloadedControllers.values) {
+      c.dispose();
+    }
+    _preloadedControllers.clear();
+    _duetSourceController?.dispose();
+    _duetSourceController = null;
+    _duetSourceReelId = null;
+    _flushWatchTime();
     unawaited(_stopActiveReelAudio());
     _pageController.dispose();
     super.dispose();
@@ -100,12 +138,18 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
       case AppLifecycleState.inactive:
       case AppLifecycleState.hidden:
         if (controller.value.isPlaying) unawaited(controller.pause());
+        if (_duetSourceController?.value.isPlaying ?? false) {
+          unawaited(_duetSourceController!.pause());
+        }
         if (_activeReelAudioTrack != null && _audioPlayer.isPlaying) {
           unawaited(_audioPlayer.pause());
         }
       case AppLifecycleState.resumed:
-        if (!_paused) {
+        if (!_paused && !_routeCovered) {
           unawaited(controller.play());
+          if (_duetSourceController != null && !_duetSourceController!.value.isPlaying) {
+            unawaited(_duetSourceController!.play());
+          }
           unawaited(_resumeActiveReelAudio());
         }
       case AppLifecycleState.detached:
@@ -121,6 +165,13 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
     _loadingVideoUrl = null;
     _videoRequestId++;
     oldController?.dispose();
+    for (final c in _preloadedControllers.values) {
+      c.dispose();
+    }
+    _preloadedControllers.clear();
+    _duetSourceController?.dispose();
+    _duetSourceController = null;
+    _duetSourceReelId = null;
     if (_pageController.hasClients) _pageController.jumpToPage(0);
     setState(() {
       _feedType = type;
@@ -141,6 +192,25 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
   Widget build(BuildContext context) {
     final reelsAsync = ref.watch(reelFeedProvider);
     final reels = reelsAsync.valueOrNull ?? <ReelModel>[];
+    // Live bookmark state from reel_saves — the same system the bookmarks screen
+    // uses, so the save button reflects real-time state (tap + cross-device).
+    final liveSavedIds =
+        ref.watch(savedReelIdsProvider).valueOrNull ?? const <String>{};
+
+    // React to a "play this reel now" request (e.g. right after publishing).
+    ref.listen<String?>(reelFocusRequestProvider, (previous, next) {
+      if (next != null) _consumeFocusRequest();
+    });
+
+    // Warm the first swipe so scrolling into reel 1/2 is instant (no init hitch).
+    if (reels.isNotEmpty && !_didInitialPreload) {
+      _didInitialPreload = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _precacheAround(0, reels);
+        _preloadNextVideos(0, reels);
+      });
+    }
 
     return Scaffold(
       backgroundColor: context.palette.background,
@@ -184,11 +254,21 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
                         if (mounted) _loadVideo(reels[index]);
                       });
                     }
-                    return _reelPage(reels[index]);
+                    return RepaintBoundary(
+                      key: ValueKey('reel-${reels[index].id}'),
+                      child: _reelPage(reels[index], liveSavedIds),
+                    );
                   },
                 ),
               if (reels.isNotEmpty)
                 Positioned(top: 0, left: 0, right: 0, child: _header()),
+              if (reels.isNotEmpty && _needsUnmuteGesture)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: MediaQuery.paddingOf(context).bottom + 96,
+                  child: Center(child: _soundHintPill()),
+                ),
             ],
           ),
         ),
@@ -234,6 +314,7 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
               children: [
                 _feedTab('Following', ReelFeedType.following),
                 _feedTab('For You', ReelFeedType.forYou),
+                _feedTab('Trending', ReelFeedType.trending),
               ],
             ),
           ),
@@ -260,6 +341,34 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _soundHintPill() {
+    return IgnorePointer(
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.6),
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(color: Colors.white24),
+        ),
+        child: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.volume_off_rounded, size: 16, color: Colors.white),
+            SizedBox(width: 7),
+            Text(
+              'Tap for sound',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -406,24 +515,31 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
     previous?.removeListener(_handleVideoProgress);
     await previous?.pause();
     await _stopActiveReelAudio();
+    _startWatchTimer(reel);
     if (!mounted || requestId != _videoRequestId) return;
-    final next = VideoPlayerController.networkUrl(Uri.parse(url));
+    final preloaded = _preloadedControllers.remove(url);
+    final next = (preloaded != null && preloaded.value.isInitialized)
+        ? preloaded
+        : VideoPlayerController.networkUrl(Uri.parse(url));
     _controller = next;
     try {
-      await next.initialize();
-      if (!mounted || requestId != _videoRequestId) {
-        await next.dispose();
-        return;
+      if (preloaded != next) {
+        await next.initialize();
+        if (!mounted || requestId != _videoRequestId) {
+          await next.dispose();
+          return;
+        }
       }
       await next.setLooping(false);
       await next.setPlaybackSpeed(_playbackSpeed);
       await next.setVolume(_soundOff || _hasExternalSound(reel) ? 0 : 1);
       next.addListener(_handleVideoProgress);
-      if (!_paused) await next.play();
+      if (!_paused && !_routeCovered) await _startPlayback(next);
       setState(() {});
       _countView(reel);
       unawaited(_ensureFollowState(reel.creatorId));
       unawaited(_syncReelAudio(reel, requestId));
+      unawaited(_syncDuetSource(reel, requestId));
     } catch (_) {
       if (mounted && requestId == _videoRequestId) {
         _failedVideoUrl = url;
@@ -432,6 +548,27 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
     } finally {
       if (requestId == _videoRequestId) _loadingVideoUrl = null;
       await previous?.dispose();
+    }
+  }
+
+  /// Starts playback, falling back to muted autoplay when the platform rejects
+  /// an unmuted autoplay (browser autoplay policy) so a reel never sits paused.
+  Future<void> _startPlayback(VideoPlayerController controller) async {
+    try {
+      await controller.play();
+    } catch (_) {
+      try {
+        await controller.setVolume(0);
+        await controller.play();
+        if (mounted) {
+          setState(() {
+            _soundOff = true;
+            _needsUnmuteGesture = true;
+          });
+        }
+      } catch (_) {
+        // The progress listener keeps retrying to play, so the reel still moves.
+      }
     }
   }
 
@@ -485,10 +622,10 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
     try {
       await _audioPlayer.setVolume(_soundOff ? 0 : 1);
       if (_audioPlayer.currentTrack?.id == track.id) {
-        if (!_audioPlayer.isPlaying && !_paused) {
+        if (!_audioPlayer.isPlaying && !_paused && !_routeCovered) {
           await _audioPlayer.togglePlayPause();
         }
-      } else if (!_paused) {
+      } else if (!_paused && !_routeCovered) {
         await _audioPlayer.playTrackFromStart(track);
       }
     } catch (_) {
@@ -508,7 +645,7 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
 
   Future<void> _resumeActiveReelAudio({bool syncToVideo = false}) async {
     final track = _activeReelAudioTrack;
-    if (track == null || _paused) return;
+    if (track == null || _paused || _routeCovered) return;
     try {
       await _audioPlayer.setVolume(_soundOff ? 0 : 1);
       if (_audioPlayer.currentTrack?.id != track.id) {
@@ -548,36 +685,249 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
     _activeReelAudioTrack = null;
   }
 
-  /// Counts one view per reel per session (the repository dedupes per day).
+  /// Counts one view per reel per session (the repository dedupes per day) and
+  /// records the impression + view-start analytics events (spec §4).
   void _countView(ReelModel reel) {
     if (!_viewsCounted.add(reel.id)) return;
     unawaited(ref.read(reelRepositoryProvider).incrementViewCount(reel.id));
+    final notifier = ref.read(reelFeedProvider.notifier);
+    notifier.trackImpression(
+      reel,
+      feedMode: _feedType.name,
+    );
+    notifier.trackViewStart(reel);
+  }
+
+  // --- Duet source playback --------------------------------------------------
+
+  /// Loads/plays the source reel alongside a duet, or tears it down when the
+  /// current reel is a plain reel.
+  Future<void> _syncDuetSource(ReelModel reel, int requestId) async {
+    final duetId = reel.duetOfReelId?.trim() ?? '';
+    if (duetId.isEmpty) {
+      final old = _duetSourceController;
+      _duetSourceController = null;
+      _duetSourceReelId = null;
+      await old?.dispose();
+      if (mounted) setState(() {});
+      return;
+    }
+    if (duetId == _duetSourceReelId) {
+      final controller = _duetSourceController;
+      if (controller != null && controller.value.isInitialized) {
+        if (_paused || _routeCovered) {
+          await controller.pause();
+        } else if (!controller.value.isPlaying) {
+          await controller.play();
+        }
+      }
+      return;
+    }
+
+    var sourceUrl = _duetSourceUrlCache[duetId];
+    if (sourceUrl == null) {
+      try {
+        final source = await ref.read(reelRepositoryProvider).getReel(duetId);
+        if (source == null) return;
+        sourceUrl = source.videoUrl;
+        _duetSourceUrlCache[duetId] = sourceUrl;
+      } catch (_) {
+        return; // Render the duet as a solo video if the source is gone.
+      }
+    }
+    if (!mounted ||
+        requestId != _videoRequestId ||
+        reel.duetOfReelId?.trim() != duetId) {
+      return;
+    }
+
+    final old = _duetSourceController;
+    _duetSourceController = null;
+    _duetSourceReelId = null;
+    await old?.dispose();
+    try {
+      final controller = VideoPlayerController.networkUrl(
+        Uri.parse(sourceUrl),
+      );
+      await controller.initialize();
+      await controller.setLooping(true);
+      await controller.setVolume(1);
+      if (!mounted || requestId != _videoRequestId) {
+        await controller.dispose();
+        return;
+      }
+      _duetSourceController = controller;
+      _duetSourceReelId = duetId;
+      if (!_paused && !_routeCovered) await controller.play();
+      setState(() {});
+    } catch (_) {
+      // Fall back to the solo rendering.
+    }
+  }
+
+  // --- Watch-time tracking (feeds the For You ranking) ----------------------
+
+  void _startWatchTimer(ReelModel reel) {
+    _flushWatchTime();
+    _watchedReelId = reel.id;
+    _watchedReelCreatorId = reel.creatorId;
+    _watchedReelDuration = reel.duration;
+    _watchStartedAt = DateTime.now();
+  }
+
+  void _flushWatchTime() {
+    final reelId = _watchedReelId;
+    final creatorId = _watchedReelCreatorId;
+    final startedAt = _watchStartedAt;
+    final duration = _watchedReelDuration;
+    _watchedReelId = null;
+    _watchedReelCreatorId = null;
+    _watchedReelDuration = 0;
+    _watchStartedAt = null;
+    if (reelId == null || startedAt == null) return;
+    final watched = DateTime.now().difference(startedAt);
+    if (watched.inSeconds <= 0) return;
+    unawaited(
+      ref.read(reelRepositoryProvider).recordWatchTime(
+            reelId,
+            creatorId ?? '',
+            watched,
+          ),
+    );
+    // Analytics events (spec §4): measured foreground watch time, completion,
+    // and an early skip. The tracker batches these; it never blocks playback.
+    final tracker = ref.read(eventTrackerProvider);
+    final completed = duration > 0 && watched.inSeconds >= duration;
+    tracker.reelWatchDuration(
+      reelId,
+      watched.inSeconds,
+      durationSeconds: duration,
+      completed: completed,
+    );
+    if (completed) tracker.reelCompletion(reelId);
+    // A very short foreground watch on a longer reel counts as a skip signal.
+    if (duration > 0 && watched.inSeconds <= 2 && watched.inSeconds < duration) {
+      ref
+          .read(reelFeedProvider.notifier)
+          .trackSkip(reelId, creatorId ?? '');
+    }
+  }
+
+  // --- Video preloading ------------------------------------------------------
+
+  /// Pre-initializes controllers for the next [_preloadWindow] reels so the
+  /// swipe to them is instant (TikTok-style seamless feed).
+  void _preloadNextVideos(int index, List<ReelModel> reels) {
+    final currentUrl = _controller?.dataSource;
+    final wanted = <String>[];
+    for (final offset in List.generate(_preloadWindow, (i) => i + 1)) {
+      final next = index + offset;
+      if (next >= reels.length) break;
+      final url = reels[next].videoUrl.trim();
+      if (url.isEmpty || url == currentUrl) continue;
+      wanted.add(url);
+    }
+    // Drop preloads that fell outside the window.
+    _preloadedControllers.removeWhere((url, controller) {
+      if (wanted.contains(url) || url == currentUrl) return false;
+      controller.dispose();
+      return true;
+    });
+    for (final url in wanted) {
+      if (_preloadedControllers.containsKey(url)) continue;
+      final controller = VideoPlayerController.networkUrl(Uri.parse(url));
+      _preloadedControllers[url] = controller;
+      unawaited(
+        controller.initialize().then((_) async {
+          // Park the preloaded video paused at zero, muted, ready to go.
+          if (_preloadedControllers[url] != controller) return;
+          await controller.pause();
+          await controller.seekTo(Duration.zero);
+        }).catchError((_) {
+          final pending = _preloadedControllers.remove(url);
+          if (pending == controller) {
+            unawaited(controller.dispose());
+          } else if (pending != null) {
+            _preloadedControllers[url] = pending;
+          }
+        }),
+      );
+    }
   }
 
   void _togglePlay() {
+    // On web after a muted autoplay, the first tap enables sound instead of
+    // pausing, so the reel keeps playing and the user hears it.
+    if (_needsUnmuteGesture) {
+      _enableSound();
+      return;
+    }
     final controller = _controller;
     if (controller == null || !controller.value.isInitialized) return;
+    final duetController = _duetSourceController;
+    if (_paused) {
+      // Resuming a reel that already ended is an intentional replay (distinct
+      // from the auto-loop / auto-advance path) — spec §4.
+      final v = controller.value;
+      final atEnd = v.duration != Duration.zero &&
+          v.position >= v.duration - const Duration(milliseconds: 300);
+      if (atEnd) {
+        unawaited(controller.seekTo(Duration.zero));
+        final reelId = _watchedReelId;
+        if (reelId != null) {
+          ref
+              .read(reelFeedProvider.notifier)
+              .trackReplay(reelId, _watchedReelCreatorId ?? '');
+        }
+      }
+    }
     setState(() {
       _paused = !_paused;
       if (_paused) {
         controller.pause();
+        duetController?.pause();
         unawaited(_pauseActiveReelAudio());
       } else {
         controller.play();
+        duetController?.play();
         unawaited(_resumeActiveReelAudio());
       }
     });
   }
 
   void _toggleMute() {
-    setState(() => _soundOff = !_soundOff);
+    setState(() {
+      _soundOff = !_soundOff;
+      if (!_soundOff) _needsUnmuteGesture = false;
+    });
     _controller?.setVolume(_soundOff || _activeReelAudioTrack != null ? 0 : 1);
     if (_activeReelAudioTrack != null) {
       unawaited(_audioPlayer.setVolume(_soundOff ? 0 : 1));
     }
   }
 
+  /// Enables sound after a web muted-autoplay, using the user's tap/swipe as the
+  /// activation gesture (browsers only allow unmuting during user interaction).
+  void _enableSound() {
+    if (!_needsUnmuteGesture) return;
+    _needsUnmuteGesture = false;
+    if (_soundOff) setState(() => _soundOff = false);
+    final controller = _controller;
+    if (controller != null && controller.value.isInitialized) {
+      unawaited(controller.setVolume(_activeReelAudioTrack != null ? 0 : 1));
+      if (!_paused && !_routeCovered && !controller.value.isPlaying) {
+        unawaited(controller.play());
+      }
+    }
+    if (_activeReelAudioTrack != null) {
+      unawaited(_audioPlayer.setVolume(1));
+      unawaited(_resumeActiveReelAudio());
+    }
+  }
+
   void _onPageChanged(int index, List<ReelModel> reels) {
+    // Swiping counts as a user gesture, so it also lifts the web muted-autoplay.
+    if (_needsUnmuteGesture) _enableSound();
     setState(() {
       _paused = false;
       _hasAutoAdvancedCurrentReel = false;
@@ -586,6 +936,7 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
     if (index < reels.length) {
       _loadVideo(reels[index]);
       _precacheAround(index, reels);
+      _preloadNextVideos(index, reels);
     }
     if (index >= reels.length - 2) {
       unawaited(ref.read(reelFeedProvider.notifier).loadMore());
@@ -600,11 +951,99 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
       if (url.isEmpty) continue;
       unawaited(
         precacheImage(
-          CachedNetworkImageProvider(url),
+        CachedNetworkImageProvider(url, maxWidth: 720),
           context,
         ).catchError((_) {}),
       );
     }
+  }
+
+  /// Scrolls to and auto-plays the reel requested via [reelFocusRequestProvider]
+  /// (set right after publishing, or when a reel is opened from the home For
+  /// You feed so it plays inside the Reels tab instead of a separate viewer).
+  ///
+  /// Retries until the PageController is attached and the feed has loaded; if
+  /// the reel is missing from the (possibly cached) feed it refreshes once and
+  /// retries, and finally falls back to the standalone reel viewer so the
+  /// request is never silently dropped.
+  void _consumeFocusRequest([int attempt = 0]) {
+    if (!mounted) return;
+    final targetId = ref.read(reelFocusRequestProvider);
+    if (targetId == null) return;
+    if (!_pageController.hasClients) {
+      if (attempt < 5) {
+        WidgetsBinding.instance.addPostFrameCallback(
+          (_) => _consumeFocusRequest(attempt + 1),
+        );
+      } else {
+        _abandonFocusRequest(targetId);
+      }
+      return;
+    }
+    final reelsAsync = ref.read(reelFeedProvider);
+    final reels = reelsAsync.valueOrNull ?? const <ReelModel>[];
+    final index = reels.indexWhere((r) => r.id == targetId);
+    if (index < 0) {
+      // Feed still loading / empty: wait for the network fetch to land.
+      if (reelsAsync.isLoading || reels.isEmpty) {
+        _retryFocusRequest(attempt, targetId);
+        return;
+      }
+      // Not in the current (e.g. Following) feed: try the For You feed, which
+      // is where reels opened from outside (home feed, publish) land.
+      if (_feedType != ReelFeedType.forYou) {
+        _setFeedType(ReelFeedType.forYou);
+        _retryFocusRequest(attempt, targetId);
+        return;
+      }
+      // For You feed loaded but the reel is missing: refresh once (the feed
+      // may be a cached session that predates the reel) and wait for it.
+      if (!_didRefreshForFocusRequest) {
+        _didRefreshForFocusRequest = true;
+        ref.read(reelFeedProvider.notifier).refresh();
+        _retryFocusRequest(attempt, targetId);
+        return;
+      }
+      _abandonFocusRequest(targetId);
+      return;
+    }
+    _didRefreshForFocusRequest = false;
+    ref.read(reelFocusRequestProvider.notifier).state = null;
+    setState(() {
+      _paused = false;
+      _hasAutoAdvancedCurrentReel = false;
+      _captionExpanded = false;
+    });
+    _pageController.jumpToPage(index);
+    _loadVideo(reels[index]);
+    _preloadNextVideos(index, reels);
+  }
+
+  /// Retries [_consumeFocusRequest] every 250ms for up to ~6 seconds while
+  /// the feed is fetching, then gives up on the feed jump.
+  void _retryFocusRequest(int attempt, String targetId) {
+    if (attempt >= 24) {
+      _abandonFocusRequest(targetId);
+      return;
+    }
+    Future.delayed(const Duration(milliseconds: 250), () {
+      if (!mounted) return;
+      // A different (newer) request may have replaced this one.
+      if (ref.read(reelFocusRequestProvider) != targetId) return;
+      _consumeFocusRequest(attempt + 1);
+    });
+  }
+
+  /// Clears the focus request and opens the reel in the standalone viewer
+  /// (the reel is not in the reels feed at all).
+  void _abandonFocusRequest(String targetId) {
+    _didRefreshForFocusRequest = false;
+    ref.read(reelFocusRequestProvider.notifier).state = null;
+    unawaited(
+      _pushPaused(() async {
+        await context.push('/reels/${Uri.encodeComponent(targetId)}');
+      }),
+    );
   }
 
   Future<void> _goToPage(int delta) async {
@@ -622,16 +1061,19 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
   }
 
   void _handleVideoProgress() {
-    final value = _controller?.value;
-    if (value == null ||
-        !value.isInitialized ||
-        _paused ||
-        _scrubbing ||
-        _hasAutoAdvancedCurrentReel ||
-        _autoAdvanceInProgress ||
-        value.duration == Duration.zero) {
-      return;
+    final controller = _controller;
+    final value = controller?.value;
+    if (value == null || !value.isInitialized) return;
+    if (_paused || _routeCovered || _scrubbing) return;
+    // Keep the reel in the play state by default: recover automatically if the
+    // player stopped without the user pausing (lost play race, buffering stall).
+    final atEnd = value.duration != Duration.zero &&
+        value.position >= value.duration - const Duration(milliseconds: 180);
+    if (!value.isPlaying && !atEnd) {
+      unawaited(controller!.play());
     }
+    if (_hasAutoAdvancedCurrentReel || _autoAdvanceInProgress) return;
+    if (value.duration == Duration.zero) return;
     if (value.position >= value.duration - const Duration(milliseconds: 180)) {
       _hasAutoAdvancedCurrentReel = true;
       unawaited(_advanceToNextReel());
@@ -745,15 +1187,23 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
   Future<void> _pushPaused(Future<void> Function() navigate) async {
     final controller = _controller;
     final wasPlaying = controller?.value.isPlaying ?? false;
+    _routeCovered = true;
     if (wasPlaying) await controller?.pause();
+    if (_duetSourceController?.value.isPlaying ?? false) {
+      await _duetSourceController?.pause();
+    }
     await _pauseActiveReelAudio();
     try {
       await navigate();
     } finally {
+      _routeCovered = false;
       if (mounted && wasPlaying && !_paused) {
         final current = _controller;
         if (current != null && current.value.isInitialized) {
           await current.play();
+          if (_duetSourceController?.value.isInitialized ?? false) {
+            unawaited(_duetSourceController!.play());
+          }
           await _resumeActiveReelAudio(syncToVideo: true);
         }
       }
@@ -784,10 +1234,11 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
   }
 
   Future<void> _openProfile(ReelModel reel) async {
-    final username = reel.creator?.username.trim() ?? '';
-    if (username.isEmpty) return;
+    final creatorId = reel.creatorId.trim();
+    if (creatorId.isEmpty) return;
+    ref.read(reelFeedProvider.notifier).trackProfileVisit(creatorId);
     await _pushPaused(() async {
-      await context.push('/profile/${Uri.encodeComponent(username)}');
+      await context.push('/profile/${Uri.encodeComponent(creatorId)}');
     });
   }
 
@@ -887,6 +1338,11 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
   // --- Long-press options ---------------------------------------------------
 
   Future<void> _showOptions(ReelModel reel) async {
+    final liveSavedIds =
+        ref.read(savedReelIdsProvider).valueOrNull ?? const <String>{};
+    final isSaved = liveSavedIds.isEmpty
+        ? reel.isSaved
+        : liveSavedIds.contains(reel.id);
     await showModalBottomSheet<void>(
       context: context,
       backgroundColor: context.palette.elevated,
@@ -981,15 +1437,34 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
                   label: 'Not interested',
                   onTap: () {
                     Navigator.of(sheetContext).pop();
-                    ref.read(reelFeedProvider.notifier).removeReel(reel.id);
+                    ref.read(reelFeedProvider.notifier).removeReel(reel);
                     _toast('Got it — we will show fewer reels like this.');
                   },
                 ),
+                if (reel.allowDuet && !reel.isDuet)
+                  tile(
+                    icon: Icons.grid_view_rounded,
+                    label: 'Duet with this reel',
+                    onTap: () {
+                      Navigator.of(sheetContext).pop();
+                      unawaited(
+                        _pushPaused(() async {
+                          await context.push(
+                            '/reels/camera',
+                            extra: {
+                              'duetOfReelId': reel.id,
+                              'duetVideoUrl': reel.videoUrl,
+                            },
+                          );
+                        }),
+                      );
+                    },
+                  ),
                 tile(
-                  icon: reel.isSaved
+                  icon: isSaved
                       ? Icons.bookmark_remove_rounded
                       : Icons.bookmark_add_outlined,
-                  label: reel.isSaved ? 'Remove from saved' : 'Save this reel',
+                  label: isSaved ? 'Remove from saved' : 'Save this reel',
                   onTap: () {
                     Navigator.of(sheetContext).pop();
                     _toggleSave(reel);
@@ -1030,7 +1505,12 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
 
   // --- Page ----------------------------------------------------------------
 
-  Widget _reelPage(ReelModel reel) {
+  Widget _reelPage(ReelModel reel, Set<String> liveSavedIds) {
+    // Prefer the live bookmark set; fall back to the reel's own flag while the
+    // stream is still warming up so the icon is never wrong on first paint.
+    final isSaved = liveSavedIds.isEmpty
+        ? reel.isSaved
+        : liveSavedIds.contains(reel.id);
     final controller = _controller;
     final ready =
         controller != null &&
@@ -1055,16 +1535,9 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
         fit: StackFit.expand,
         children: [
           Container(color: _mediaInk),
-          // Video player placeholder — actual controller managed via _loadVideo.
+          // Duet reels render side-by-side: source reel left, this reel right.
           if (ready)
-            FittedBox(
-              fit: BoxFit.cover,
-              child: SizedBox(
-                width: controller.value.size.width,
-                height: controller.value.size.height,
-                child: VideoPlayer(controller),
-              ),
-            )
+            _videoStage(controller, reel)
           else if (_failedVideoUrl == reel.videoUrl)
             const Center(
               child: Text(
@@ -1102,6 +1575,27 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
                     Icons.play_arrow_rounded,
                     size: 46,
                     color: Colors.white70,
+                  ),
+                ),
+              ),
+            ),
+          // Live buffering spinner (network stalls mid-reel).
+          if (ready)
+            AnimatedBuilder(
+              animation: controller,
+              builder: (context, _) => IgnorePointer(
+                child: AnimatedOpacity(
+                  opacity: controller.value.isBuffering && !_paused ? 1 : 0,
+                  duration: const Duration(milliseconds: 160),
+                  child: const Center(
+                    child: SizedBox(
+                      width: 34,
+                      height: 34,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.4,
+                        color: Colors.white70,
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -1232,12 +1726,12 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
                 ),
                 const SizedBox(height: 17),
                 _railButton(
-                  icon: reel.isSaved
+                  icon: isSaved
                       ? Icons.bookmark_rounded
                       : Icons.bookmark_border_rounded,
-                  color: reel.isSaved ? _savedYellow : Colors.white,
+                  color: isSaved ? _savedYellow : Colors.white,
                   label: formatReelCount(reel.saves),
-                  bounceKey: ValueKey('save-${reel.id}-${reel.isSaved}'),
+                  bounceKey: ValueKey('save-${reel.id}-$isSaved'),
                   onTap: () => _toggleSave(reel),
                 ),
                 const SizedBox(height: 17),
@@ -1275,6 +1769,45 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
             ),
         ],
       ),
+    );
+  }
+
+  /// Full-bleed solo video, or the TikTok-style side-by-side duet layout.
+  Widget _videoStage(VideoPlayerController controller, ReelModel reel) {
+    Widget solo = FittedBox(
+      fit: BoxFit.cover,
+      child: SizedBox(
+        width: controller.value.size.width,
+        height: controller.value.size.height,
+        child: VideoPlayer(controller),
+      ),
+    );
+    final duetController = _duetSourceController;
+    final isDuetOnScreen = reel.isDuet &&
+        duetController != null &&
+        duetController.value.isInitialized &&
+        _duetSourceReelId == reel.duetOfReelId;
+    if (!isDuetOnScreen) return solo;
+
+    Widget sourceSide = FittedBox(
+      fit: BoxFit.cover,
+      clipBehavior: Clip.hardEdge,
+      child: SizedBox(
+        width: duetController.value.size.width,
+        height: duetController.value.size.height,
+        child: VideoPlayer(duetController),
+      ),
+    );
+    return Row(
+      children: [
+        Expanded(child: sourceSide),
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.only(left: 2),
+            child: solo,
+          ),
+        ),
+      ],
     );
   }
 
@@ -1405,6 +1938,9 @@ class _ReelsFeedScreenState extends ConsumerState<ReelsFeedScreen>
     return CachedNetworkImage(
       imageUrl: url,
       fit: BoxFit.cover,
+      // Full-screen video stills: decode near display size, not full res.
+      memCacheWidth: 720,
+      maxWidthDiskCache: 1080,
       placeholder: (_, __) => const ColoredBox(color: _mediaInk),
       errorWidget: (_, __, ___) => const ColoredBox(color: _mediaInk),
     );

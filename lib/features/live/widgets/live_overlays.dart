@@ -1716,8 +1716,6 @@ class _StreamEndingOverlayState extends State<StreamEndingOverlay>
 
   @override
   Widget build(BuildContext context) {
-    final palette = context.palette;
-
     return Positioned.fill(
       child: Container(
         color: Colors.black.withValues(alpha: 0.95),

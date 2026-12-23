@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:postgram/core/motion/motion.dart';
-import 'package:postgram/core/theme/design_tokens.dart';
 
 /// Staggered reveal animation for lists and grids.
 ///
@@ -295,7 +294,6 @@ class _StaggeredListViewWidget extends StatefulWidget {
 class _StaggeredListViewWidgetState extends State<_StaggeredListViewWidget>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
-  final List<int> _visibleIndices = [];
 
   @override
   void initState() {

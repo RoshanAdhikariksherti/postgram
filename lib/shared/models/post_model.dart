@@ -45,6 +45,9 @@ class PostModel {
   final List<PollOption>? pollOptions;
   final String? pollId;
   final String? pollQuestion;
+  /// Expiry of the attached poll, snapshotted at publish time so feeds can
+  /// hide the post once the poll ends without reading the polls collection.
+  final DateTime? pollEndsAt;
   final List<String> hashtags;
   final List<String> mentions;
   final List<String>? taggedUserIds;
@@ -53,6 +56,11 @@ class PostModel {
   final bool isDraft;
   final DateTime? scheduledFor;
   final String? audience;
+  /// Snapshot of the viewer uids explicitly allowed to see a restricted
+  /// audience post (close friends / custom). Populated at publish time so the
+  /// audience-constrained feed/profile queries (`allowedViewerUids arrayContains
+  /// viewer`) can surface the post to the granted people.
+  final List<String> allowedViewerUids;
   final String? originalPostId;
   final String? groupId;
   final PostModel? originalPost;
@@ -82,6 +90,7 @@ class PostModel {
     this.pollOptions,
     this.pollId,
     this.pollQuestion,
+    this.pollEndsAt,
     this.hashtags = const [],
     this.mentions = const [],
     this.taggedUserIds,
@@ -90,6 +99,7 @@ class PostModel {
     this.isDraft = false,
     this.scheduledFor,
     this.audience = 'public',
+    this.allowedViewerUids = const [],
     this.originalPostId,
     this.groupId,
     this.originalPost,
@@ -132,6 +142,7 @@ class PostModel {
       'pollOptions': pollOptions?.map((o) => o.toMap()).toList(),
       'pollId': pollId,
       'pollQuestion': pollQuestion,
+      'pollEndsAt': pollEndsAt?.toUtc().toIso8601String(),
       'hashtags': hashtags,
       'mentions': mentions,
       'taggedUserIds': taggedUserIds,
@@ -140,6 +151,7 @@ class PostModel {
       'isDraft': isDraft,
       'scheduledFor': scheduledFor?.toUtc().toIso8601String(),
       'audience': audience,
+      'allowedViewerUids': allowedViewerUids,
       'originalPostId': originalPostId,
       'groupId': groupId,
       'likesCount': likesCount,
@@ -244,6 +256,7 @@ class PostModel {
           : null,
       pollId: optionalString('pollId'),
       pollQuestion: optionalString('pollQuestion'),
+      pollEndsAt: dateValue('pollEndsAt'),
       hashtags: stringList('hashtags'),
       mentions: stringList('mentions'),
       taggedUserIds: map['taggedUserIds'] is List
@@ -256,6 +269,7 @@ class PostModel {
       audience:
           optionalString('audience') ??
           (map['isPublic'] == false ? 'private' : 'public'),
+      allowedViewerUids: stringList('allowedViewerUids'),
       originalPostId: optionalString('originalPostId'),
       groupId: optionalString('groupId'),
       likesCount: intValue('likesCount', legacyKey: 'likeCount'),
@@ -281,6 +295,7 @@ class PostModel {
     List<PollOption>? pollOptions,
     String? pollId,
     String? pollQuestion,
+    DateTime? pollEndsAt,
     List<String>? hashtags,
     List<String>? mentions,
     List<String>? taggedUserIds,
@@ -289,6 +304,7 @@ class PostModel {
     bool? isDraft,
     DateTime? scheduledFor,
     String? audience,
+    List<String>? allowedViewerUids,
     String? originalPostId,
     String? groupId,
     DateTime? createdAt,
@@ -318,6 +334,7 @@ class PostModel {
       pollOptions: pollOptions ?? this.pollOptions,
       pollId: pollId ?? this.pollId,
       pollQuestion: pollQuestion ?? this.pollQuestion,
+      pollEndsAt: pollEndsAt ?? this.pollEndsAt,
       hashtags: hashtags ?? this.hashtags,
       mentions: mentions ?? this.mentions,
       taggedUserIds: taggedUserIds ?? this.taggedUserIds,
@@ -326,6 +343,7 @@ class PostModel {
       isDraft: isDraft ?? this.isDraft,
       scheduledFor: scheduledFor ?? this.scheduledFor,
       audience: audience ?? this.audience,
+      allowedViewerUids: allowedViewerUids ?? this.allowedViewerUids,
       originalPostId: originalPostId ?? this.originalPostId,
       groupId: groupId ?? this.groupId,
       originalPost: originalPost ?? this.originalPost,

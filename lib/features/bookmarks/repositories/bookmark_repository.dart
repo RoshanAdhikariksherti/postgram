@@ -100,25 +100,75 @@ class BookmarkRepository {
     ).doc(postId).snapshots().map((snapshot) => snapshot.exists);
   }
 
-  /// Save a post into the user's bookmarks.
+  /// Save a post into the user's bookmarks and keep the post's public
+  /// `saveCount` in sync (the same counter the feed and post detail update), so
+  /// saving from any screen produces one consistent number.
   Future<void> savePost(String uid, String postId) async {
-    await _bookmarks(uid).doc(postId).set({
-      'postId': postId,
-      'savedAt': FieldValue.serverTimestamp(),
+    final postRef = _firestore
+        .collection(AppConstants.postsCollection)
+        .doc(postId);
+    final bookmarkRef = _bookmarks(uid).doc(postId);
+    await _firestore.runTransaction((transaction) async {
+      final bookmarkSnapshot = await transaction.get(bookmarkRef);
+      if (bookmarkSnapshot.exists) return; // already saved: no double count
+      final postSnapshot = await transaction.get(postRef);
+      transaction.set(bookmarkRef, {
+        'postId': postId,
+        'savedAt': FieldValue.serverTimestamp(),
+      });
+      if (postSnapshot.exists) {
+        final current = (postSnapshot.data()?['saveCount'] as num?)?.toInt() ?? 0;
+        transaction.update(postRef, {
+          'saveCount': current + 1,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      }
     });
   }
 
-  /// Remove a saved post from the user's bookmarks.
+  /// Remove a saved post from the user's bookmarks and decrement the post's
+  /// `saveCount`.
   Future<void> unsavePost(String uid, String postId) async {
-    await _bookmarks(uid).doc(postId).delete();
+    final postRef = _firestore
+        .collection(AppConstants.postsCollection)
+        .doc(postId);
+    final bookmarkRef = _bookmarks(uid).doc(postId);
+    await _firestore.runTransaction((transaction) async {
+      final bookmarkSnapshot = await transaction.get(bookmarkRef);
+      if (!bookmarkSnapshot.exists) return; // already unsaved: no double decrement
+      final postSnapshot = await transaction.get(postRef);
+      transaction.delete(bookmarkRef);
+      if (postSnapshot.exists) {
+        final current = (postSnapshot.data()?['saveCount'] as num?)?.toInt() ?? 0;
+        transaction.update(postRef, {
+          'saveCount': current > 0 ? current - 1 : 0,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      }
+    });
   }
 
-  /// Removes several saved posts at once.
+  /// Removes several saved posts at once, decrementing each post's `saveCount`.
   Future<void> unsavePosts(String uid, List<String> postIds) async {
     if (postIds.isEmpty) return;
+    final bookmarkRefs = postIds.map((id) => _bookmarks(uid).doc(id)).toList();
+    final postRefs = postIds
+        .map((id) => _firestore.collection(AppConstants.postsCollection).doc(id))
+        .toList();
+    final bookmarkSnapshots = await Future.wait(bookmarkRefs.map((r) => r.get()));
+    final postSnapshots = await Future.wait(postRefs.map((r) => r.get()));
     final batch = _firestore.batch();
-    for (final postId in postIds) {
-      batch.delete(_bookmarks(uid).doc(postId));
+    for (var i = 0; i < postIds.length; i++) {
+      if (!bookmarkSnapshots[i].exists) continue;
+      batch.delete(bookmarkRefs[i]);
+      if (postSnapshots[i].exists) {
+        final current =
+            (postSnapshots[i].data()?['saveCount'] as num?)?.toInt() ?? 0;
+        batch.update(postRefs[i], {
+          'saveCount': current > 0 ? current - 1 : 0,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      }
     }
     await batch.commit();
   }

@@ -3,6 +3,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:postgram/core/effects/reaction_burst.dart';
+import 'package:postgram/core/analytics/event_tracker.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -35,6 +36,12 @@ final _postBookmarkStateProvider = StreamProvider.family<bool, String>((
   return ref.watch(bookmarkRepositoryProvider).streamIsBookmarked(uid, postId);
 });
 
+/// Live post document so likes / comments / views / reposts stay current across
+/// devices instead of being frozen at navigation time.
+final _livePostProvider = StreamProvider.family<PostModel?, String>((ref, id) {
+  return ref.watch(postRepositoryProvider).watchPost(id);
+});
+
 /// Real post detail: the post document plus its live comment thread.
 class PostDetailScreen extends ConsumerStatefulWidget {
   const PostDetailScreen({super.key, required this.post});
@@ -60,13 +67,52 @@ class _PostDetailScreenState extends ConsumerState<PostDetailScreen> {
 
   PostModel get _post => widget.post;
 
+  /// Live counters (likes / comments / views / reposts / saves) from Firestore;
+  /// falls back to the static seed until the first snapshot arrives.
+  PostModel? _live;
+  PostModel get _data => _live ?? widget.post;
+
   @override
   void initState() {
     super.initState();
     final uid = ref.read(authRepositoryProvider).currentUser?.uid;
-    _likes = _post.likesCount;
-    _liked = uid != null && _post.likedByUids.contains(uid);
-    _reposted = uid != null && _post.repostedByUids.contains(uid);
+    final seed = widget.post;
+    _likes = seed.likesCount;
+    _liked = uid != null && seed.likedByUids.contains(uid);
+    _reposted = uid != null && seed.repostedByUids.contains(uid);
+    // Count this view once (best-effort, never blocks the screen).
+    if (uid != null && uid != seed.authorUid) {
+      unawaited(
+        ref.read(postRepositoryProvider).incrementView(seed.id).catchError(
+          (_) {},
+        ),
+      );
+      // Feed-ranking event: a post open (spec §3). Counts toward CTR.
+      ref.read(eventTrackerProvider).logAndFlush(
+            FeedEventType.open,
+            seed.id,
+            'post',
+          );
+    }
+  }
+
+  /// Re-sync the optimistic like/repost flags and like count from a live
+  /// snapshot, but never while a write is mid-flight (avoid clobbering the
+  /// user's own pending action).
+  void _syncFromLive(PostModel? live) {
+    if (live == null || (!mounted)) return;
+    setState(() => _live = live);
+    if (_liking || _reposting) return;
+    final uid = ref.read(authRepositoryProvider).currentUser?.uid;
+    final liked = uid != null && live.likedByUids.contains(uid);
+    final reposted = uid != null && live.repostedByUids.contains(uid);
+    if (liked != _liked || reposted != _reposted || live.likesCount != _likes) {
+      setState(() {
+        _liked = liked;
+        _reposted = reposted;
+        _likes = live.likesCount;
+      });
+    }
   }
 
   @override
@@ -163,6 +209,20 @@ class _PostDetailScreenState extends ConsumerState<PostDetailScreen> {
   Widget build(BuildContext context) {
     final isSaved =
         ref.watch(_postBookmarkStateProvider(_post.id)).valueOrNull ?? _saved;
+    // Seed live counters directly for the current frame (no setState during
+    // build), then stream subsequent changes through the listener.
+    final liveNow = ref.read(_livePostProvider(_post.id)).valueOrNull;
+    if (liveNow != null && !_liking && !_reposting) {
+      _live = liveNow;
+      final uid = ref.read(authRepositoryProvider).currentUser?.uid;
+      _liked = uid != null && liveNow.likedByUids.contains(uid);
+      _reposted = uid != null && liveNow.repostedByUids.contains(uid);
+      _likes = liveNow.likesCount;
+    }
+    ref.listen(
+      _livePostProvider(_post.id),
+      (_, next) => _syncFromLive(next.valueOrNull),
+    );
     return Scaffold(
       backgroundColor: _page,
       appBar: AppBar(
@@ -420,7 +480,7 @@ class _PostDetailScreenState extends ConsumerState<PostDetailScreen> {
           ],
           const SizedBox(height: 10),
           Text(
-            '$_likes likes · ${_post.commentsCount} comments · ${_post.viewsCount} views',
+            '$_likes likes · ${_data.commentsCount} comments · ${_data.viewsCount} views',
             style: const TextStyle(
               fontSize: 11.5,
               fontWeight: FontWeight.w600,

@@ -490,11 +490,14 @@ class _AccountManagementScreenState
                           fontWeight: FontWeight.w800)),
                 ),
                 const SizedBox(width: 8),
-                Text(
-                  accountUsername.isEmpty
-                      ? accountName
-                      : '$accountName  $accountUsername',
-                  style: TextStyle(color: context.palette.textPrimary, fontSize: 11.5),
+                Flexible(
+                  child: Text(
+                    accountUsername.isEmpty
+                        ? accountName
+                        : '$accountName  $accountUsername',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: context.palette.textPrimary, fontSize: 11.5),
+                  ),
                 ),
               ],
             ),

@@ -5,6 +5,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:go_router/go_router.dart';
 import 'package:postgram/features/voice_calling/services/signaling_client.dart';
+import 'package:postgram/features/voice_calling/services/turn_credentials_service.dart';
 
 /// Receives calls while the signed-in app is running in the foreground.
 ///
@@ -38,6 +39,7 @@ class IncomingCallService {
       _failures = 0;
       _reportedOffline = false;
       if (user == null) {
+        TurnCredentialsService.instance.clearCache();
         _signal.disconnect();
         return;
       }

@@ -121,14 +121,23 @@ class MediaStorageService {
     );
   }
 
-  /// Uploads an audio file / voice note to Cloudinary.
+  /// Uploads an audio file / voice note to Cloudinary. Audio is already an
+  /// encoded (compressed) format, so only the size cap is enforced.
   Future<MediaUploadResult> uploadAudioBytes(
     Uint8List bytes, {
     required String folder,
     required String fileName,
     String contentType = 'audio/mp4',
+    int? maxBytes,
     void Function(double progress)? onProgress,
   }) async {
+    if (maxBytes != null && bytes.length > maxBytes) {
+      throw MediaSizeLimitException(
+        mediaLabel: 'Audio',
+        maxBytes: maxBytes,
+        actualBytes: bytes.length,
+      );
+    }
     final config = await getConfig();
     return _uploadToCloudinary(
       bytes: bytes,
@@ -146,6 +155,7 @@ class MediaStorageService {
     required String folder,
     String? fileName,
     String contentType = 'audio/mp4',
+    int? maxBytes,
     void Function(double progress)? onProgress,
   }) async {
     final bytes = await file.readAsBytes();
@@ -157,6 +167,7 @@ class MediaStorageService {
       folder: folder,
       fileName: name,
       contentType: contentType,
+      maxBytes: maxBytes,
       onProgress: onProgress,
     );
   }
@@ -389,6 +400,21 @@ class MediaStorageService {
       return '${withTransform.substring(0, dot)}.jpg';
     }
     return '$withTransform.jpg';
+  }
+
+  /// Delivers an on-the-fly 720p, quality-optimized MP4 derivative of a
+  /// Cloudinary video. This makes even previously uploaded full-resolution
+  /// reels start playing fast without re-uploading anything. Non-Cloudinary
+  /// URLs pass through unchanged.
+  static String optimizedVideoUrl(String videoUrl) {
+    if (!videoUrl.contains('res.cloudinary.com') ||
+        !videoUrl.contains('/video/upload/')) {
+      return videoUrl;
+    }
+    return videoUrl.replaceFirst(
+      '/video/upload/',
+      '/video/upload/w_720,c_scale,q_auto:eco,f_mp4/',
+    );
   }
 
   // ── Provider Implementations ────────────────────────────────────────────

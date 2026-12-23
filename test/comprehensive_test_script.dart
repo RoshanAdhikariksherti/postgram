@@ -6,7 +6,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:postgram/shared/models/post_model.dart';
 import 'package:postgram/shared/models/user_profile.dart';
-import 'package:postgram/features/trending/models/trending_model.dart';
 import 'package:postgram/features/voice_notes/models/voice_note_model.dart';
 import 'package:postgram/core/utilities/mention_utils.dart';
 
@@ -213,73 +212,6 @@ void main() {
         });
       });
 
-      group('Trending Models', () {
-        test('TrendingContentType has all expected values', () {
-          final expectedTypes = [
-            TrendingContentType.post,
-            TrendingContentType.hashtag,
-            TrendingContentType.user,
-            TrendingContentType.topic,
-            TrendingContentType.story,
-            TrendingContentType.reel,
-          ];
-
-          for (final type in expectedTypes) {
-            expect(TrendingContentType.values, contains(type));
-          }
-        });
-
-        test('TrendingTimeRange has all expected values', () {
-          final expectedRanges = [
-            TrendingTimeRange.hourly,
-            TrendingTimeRange.daily,
-            TrendingTimeRange.weekly,
-            TrendingTimeRange.monthly,
-            TrendingTimeRange.allTime,
-          ];
-
-          for (final range in expectedRanges) {
-            expect(TrendingTimeRange.values, contains(range));
-          }
-        });
-
-        test('TrendingItemModel can be created', () {
-          final item = TrendingItemModel(
-            id: 'trending_1',
-            contentType: TrendingContentType.post,
-            contentId: 'post_1',
-            title: 'Test Post',
-            score: 100,
-            rank: 1,
-            trendingAt: DateTime.now(),
-          );
-
-          expect(item.id, 'trending_1');
-          expect(item.contentType, TrendingContentType.post);
-          expect(item.title, 'Test Post');
-          expect(item.score, 100);
-          expect(item.rank, 1);
-        });
-
-        test('TrendingListModel copyWith works', () {
-          final original = TrendingListModel(
-            id: 'list_1',
-            title: 'Test List',
-            contentType: TrendingContentType.post,
-            timeRange: TrendingTimeRange.daily,
-            updatedAt: DateTime.now(),
-          );
-
-          final modified = original.copyWith(
-            title: 'Modified List',
-            contentType: TrendingContentType.user,
-          );
-
-          expect(modified.id, original.id);
-          expect(modified.title, 'Modified List');
-          expect(modified.contentType, TrendingContentType.user);
-        });
-      });
     });
 
     // ========================================================================

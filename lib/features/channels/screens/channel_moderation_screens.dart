@@ -657,7 +657,7 @@ class _ChannelPinnedPostsScreenState
                     children: [
                       Expanded(
                         child: Text(
-                          '${posts.length} of 3 recommended pinned',
+                          '${posts.length} pinned',
                           style: TextStyle(color: p.textSecondary, fontSize: 13),
                         ),
                       ),

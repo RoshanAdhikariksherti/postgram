@@ -277,8 +277,6 @@ class PostCard extends StatelessWidget {
   }
 
   Widget _buildActionButtons(BuildContext context) {
-    final theme = Theme.of(context);
-
     return Padding(
       padding: const EdgeInsets.symmetric(
         horizontal: PostgramSpacing.small,

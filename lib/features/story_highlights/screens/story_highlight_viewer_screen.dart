@@ -68,25 +68,93 @@ class _StoryHighlightViewerContent extends ConsumerStatefulWidget {
 }
 
 class _StoryHighlightViewerContentState
-    extends ConsumerState<_StoryHighlightViewerContent> {
+    extends ConsumerState<_StoryHighlightViewerContent>
+    with SingleTickerProviderStateMixin {
+  static const Duration _imageDuration = Duration(seconds: 5);
+  static const Duration _defaultVideoDuration = Duration(seconds: 10);
+
   late final PageController _pageController;
+  late final AnimationController _progressController;
   int _currentIndex = 0;
   List<StoryModel> _stories = const [];
   bool _storiesLoading = true;
   bool _highlightViewRecorded = false;
+  bool _paused = false;
   String? _storiesError;
   String? _requestedHighlightId;
   final Set<String> _viewedStoryIds = {};
+
+  /// Real playback duration of a video story, resolved once the child video
+  /// controller initializes (falls back to [_defaultVideoDuration] before that).
+  final Map<String, Duration> _videoDurations = {};
 
   @override
   void initState() {
     super.initState();
     _pageController = PageController();
+    _progressController = AnimationController(
+      vsync: this,
+      duration: _imageDuration,
+    )..addStatusListener((status) {
+        if (status == AnimationStatus.completed) _advance();
+      });
     context.read<StoryHighlightsCubit>().loadHighlightsForUser(widget.userId);
+  }
+
+  Duration _durationFor(StoryModel story) {
+    if (story.mediaType == StoryMediaType.video) {
+      final resolved = _videoDurations[story.id];
+      if (resolved != null && resolved > Duration.zero) return resolved;
+      return _defaultVideoDuration;
+    }
+    return _imageDuration;
+  }
+
+  /// (Re)start the progress animation for the story at [index].
+  void _startProgress(int index) {
+    if (index < 0 || index >= _stories.length) return;
+    _progressController.duration = _durationFor(_stories[index]);
+    _paused = false;
+    _progressController.forward(from: 0);
+  }
+
+  void _advance() {
+    if (_currentIndex < _stories.length - 1) {
+      _pageController.nextPage(
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeOut,
+      );
+    } else {
+      // Last story: hold the bar full instead of auto-closing the viewer.
+      _progressController.stop();
+    }
+  }
+
+  void _setPaused(bool value) {
+    _paused = value;
+    if (value) {
+      _progressController.stop();
+    } else if (_progressController.status != AnimationStatus.completed) {
+      _progressController.forward();
+    }
+  }
+
+  /// Called by the video child once its real duration is known. If it is the
+  /// story currently on screen, restart the bar so it matches playback.
+  void _onVideoDuration(String storyId, Duration duration) {
+    if (duration <= Duration.zero) return;
+    _videoDurations[storyId] = duration;
+    if (storyId == _stories[_currentIndex.clamp(0, _stories.length - 1)].id &&
+        _progressController.value > 0 &&
+        _progressController.value < 1) {
+      // Mid-playback: rescale the running animation to the true length.
+      _startProgress(_currentIndex);
+    }
   }
 
   @override
   void dispose() {
+    _progressController.dispose();
     _pageController.dispose();
     super.dispose();
   }
@@ -149,19 +217,26 @@ class _StoryHighlightViewerContentState
             PageView.builder(
               controller: _pageController,
               itemCount: _stories.length,
+              physics: const ClampingScrollPhysics(),
               onPageChanged: (index) {
                 setState(() => _currentIndex = index);
                 _markStoryViewed(_stories[index]);
+                _startProgress(index);
               },
               itemBuilder: (context, index) => _HighlightStoryMedia(
                 key: ValueKey(_stories[index].id),
                 story: _stories[index],
+                paused: _paused,
+                onDurationResolved: _onVideoDuration,
               ),
             ),
             Positioned.fill(
               child: GestureDetector(
                 behavior: HitTestBehavior.translucent,
                 onTapUp: (details) => _handleTap(details),
+                onLongPressStart: (_) => _setPaused(true),
+                onLongPressEnd: (_) => _setPaused(false),
+                onLongPressCancel: () => _setPaused(false),
               ),
             ),
             Positioned(
@@ -170,21 +245,45 @@ class _StoryHighlightViewerContentState
               right: AppSpacing.md,
               child: Column(
                 children: [
-                  Row(
-                    children: List.generate(_stories.length, (index) {
-                      return Expanded(
-                        child: Container(
-                          height: 3,
-                          margin: const EdgeInsets.symmetric(horizontal: 2),
-                          decoration: BoxDecoration(
-                            color: index <= _currentIndex
-                                ? Colors.white
-                                : Colors.white.withValues(alpha: 0.38),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                        ),
+                  AnimatedBuilder(
+                    animation: _progressController,
+                    builder: (context, _) {
+                      return Row(
+                        children: List.generate(_stories.length, (index) {
+                          final double fraction = index < _currentIndex
+                              ? 1.0
+                              : index > _currentIndex
+                                  ? 0.0
+                                  : _progressController.value;
+                          return Expanded(
+                            child: LayoutBuilder(
+                              builder: (context, constraints) {
+                                return Container(
+                                  height: 3,
+                                  margin:
+                                      const EdgeInsets.symmetric(horizontal: 2),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withValues(alpha: 0.38),
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: Container(
+                                      width: constraints.maxWidth * fraction,
+                                      height: 3,
+                                      decoration: BoxDecoration(
+                                        color: Colors.white,
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          );
+                        }),
                       );
-                    }),
+                    },
                   ),
                   const SizedBox(height: 14),
                   Row(
@@ -313,6 +412,7 @@ class _StoryHighlightViewerContentState
         _storiesLoading = false;
       });
       if (stories.isNotEmpty) {
+        _startProgress(0);
         final viewerUid = ref.read(authRepositoryProvider).currentUser?.uid;
         if (viewerUid != null && viewerUid != widget.userId) {
           _recordHighlightView();
@@ -415,9 +515,16 @@ class _ViewerMessage extends StatelessWidget {
 }
 
 class _HighlightStoryMedia extends StatefulWidget {
-  const _HighlightStoryMedia({super.key, required this.story});
+  const _HighlightStoryMedia({
+    super.key,
+    required this.story,
+    this.paused = false,
+    this.onDurationResolved,
+  });
 
   final StoryModel story;
+  final bool paused;
+  final void Function(String storyId, Duration duration)? onDurationResolved;
 
   @override
   State<_HighlightStoryMedia> createState() => _HighlightStoryMediaState();
@@ -433,15 +540,35 @@ class _HighlightStoryMediaState extends State<_HighlightStoryMedia> {
     if (widget.story.mediaType == StoryMediaType.video) _initializeVideo();
   }
 
+  @override
+  void didUpdateWidget(covariant _HighlightStoryMedia oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final controller = _controller;
+    if (controller != null && controller.value.isInitialized) {
+      if (widget.paused) {
+        controller.pause();
+      } else {
+        controller.play();
+      }
+    }
+  }
+
   Future<void> _initializeVideo() async {
     final controller =
         VideoPlayerController.networkUrl(Uri.parse(widget.story.mediaUrl));
     _controller = controller;
     try {
       await controller.initialize();
-      await controller.setLooping(true);
-      await controller.play();
-      if (mounted) setState(() {});
+      // Play once; the parent progress bar (synced to the real duration)
+      // auto-advances when it completes.
+      await controller.setLooping(false);
+      if (!widget.paused) await controller.play();
+      if (!mounted) return;
+      final duration = controller.value.duration;
+      if (duration > Duration.zero) {
+        widget.onDurationResolved?.call(widget.story.id, duration);
+      }
+      setState(() {});
     } catch (_) {
       if (mounted) setState(() => _videoFailed = true);
       await controller.dispose();
@@ -662,25 +789,25 @@ class _StoryHighlightsPreviewContentState
 
         if (!state.hasHighlights) return const SizedBox.shrink();
 
+        // Only the current user gets a leading "add" tile; other users show
+        // exactly their highlights. Using a single +1 count for everyone read
+        // one index past the end (RangeError) on other users' profiles.
+        final highlights = state.highlights;
+        final itemCount =
+            widget.isCurrentUser ? highlights.length + 1 : highlights.length;
+
         return SizedBox(
           height: 100,
           child: ListView.builder(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
-            itemCount: state.highlights.length + 1,
+            itemCount: itemCount,
             itemBuilder: (context, index) {
-              if (index == 0 && widget.isCurrentUser) {
+              if (widget.isCurrentUser && index == 0) {
                 return _buildAddHighlightButton(context);
               }
-
-              if (index == 0 && !widget.isCurrentUser) {
-                return _buildHighlightItem(state.highlights[index - 0]);
-              }
-
-              final highlight = widget.isCurrentUser
-                  ? state.highlights[index - 1]
-                  : state.highlights[index];
-
+              final highlight =
+                  highlights[widget.isCurrentUser ? index - 1 : index];
               return _buildHighlightItem(highlight);
             },
           ),
@@ -751,27 +878,33 @@ class _StoryHighlightsPreviewContentState
               ),
             ),
             child: ClipOval(
-              child: Image.network(
-                highlight.displayImageUrl,
-                width: 60,
-                height: 60,
-                fit: BoxFit.cover,
-                loadingBuilder: (context, child, loadingProgress) {
-                  if (loadingProgress == null) return child;
-                  return Container(
-                    color: context.palette.card,
-                    child: const Icon(Icons.image, size: 24),
-                  );
-                },
-                errorBuilder: (context, error, stackTrace) => Container(
-                  color: context.palette.card,
-                  child: Icon(
-                    highlight.categoryIcon,
-                    size: 24,
-                    color: context.palette.textMuted,
-                  ),
-                ),
-              ),
+              child: highlight.displayImageUrl.isEmpty
+                  ? Container(
+                      color: context.palette.card,
+                      child: Icon(
+                        highlight.categoryIcon,
+                        size: 24,
+                        color: context.palette.textMuted,
+                      ),
+                    )
+                  : CachedNetworkImage(
+                      imageUrl: highlight.displayImageUrl,
+                      width: 60,
+                      height: 60,
+                      fit: BoxFit.cover,
+                      memCacheWidth: 180,
+                      placeholder: (_, __) => Container(
+                        color: context.palette.card,
+                      ),
+                      errorWidget: (_, __, ___) => Container(
+                        color: context.palette.card,
+                        child: Icon(
+                          highlight.categoryIcon,
+                          size: 24,
+                          color: context.palette.textMuted,
+                        ),
+                      ),
+                    ),
             ),
           ),
           const SizedBox(height: AppSpacing.xs),

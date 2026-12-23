@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:postgram/core/design_system/components/postgram_nav_bar.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 import 'package:postgram/features/bookmarks/repositories/bookmark_repository.dart';
+import 'package:postgram/features/reels/models/reel_model.dart';
+import 'package:postgram/features/reels/providers/reel_providers.dart';
+import 'package:postgram/features/reels/repositories/reel_repository.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 import 'package:postgram/shared/utils/share_utils.dart';
 
@@ -29,21 +31,56 @@ class _SavedGridScreenState extends ConsumerState<SavedGridScreen> {
 
   final List<String> _tabs = ['All Saved', 'Posts', 'Reels', 'Videos'];
 
-  List<BookmarkEntry> _filter(List<BookmarkEntry> entries) {
+  List<_GridItem> _filter(List<_GridItem> items) {
+    var list = items;
     switch (_selectedTab) {
-      case 1: // Posts
-        return entries
-            .where(
-              (entry) =>
-                  entry.post?.videoUrl == null &&
-                  (entry.post?.mediaUrls.isEmpty ?? true),
-            )
+      case 1: // Posts — non-video posts
+        list = list
+            .where((item) =>
+                !item.isReel && item.entry?.post?.videoUrl == null)
             .toList();
-      case 2: // Reels
-      case 3: // Videos
-        return entries.where((entry) => entry.post?.videoUrl != null).toList();
+        break;
+      case 2: // Reels — real saved reels
+        list = list.where((item) => item.isReel).toList();
+        break;
+      case 3: // Videos — video posts
+        list = list
+            .where((item) =>
+                !item.isReel && item.entry?.post?.videoUrl != null)
+            .toList();
+        break;
       default:
-        return entries;
+        break;
+    }
+    return [...list]
+      ..sort((a, b) => b.savedAt.compareTo(a.savedAt));
+  }
+
+  Future<void> _unsaveReel(ReelModel reel) async {
+    final repository = ref.read(reelRepositoryProvider);
+    try {
+      await repository.saveReel(reel.id);
+      ref.invalidate(savedReelsStreamProvider);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: const Text('Removed from saved'),
+            action: SnackBarAction(
+              label: 'Undo',
+              onPressed: () async {
+                await repository.saveReel(reel.id);
+                ref.invalidate(savedReelsStreamProvider);
+              },
+            ),
+          ),
+        );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not remove. Try again.')),
+      );
     }
   }
 
@@ -79,6 +116,7 @@ class _SavedGridScreenState extends ConsumerState<SavedGridScreen> {
     final savedAsync = uid == null
         ? const AsyncValue<List<BookmarkEntry>>.data([])
         : ref.watch(_savedGridProvider(uid));
+    final reelsAsync = ref.watch(savedReelsStreamProvider);
 
     return Scaffold(
       backgroundColor: context.palette.background,
@@ -94,7 +132,7 @@ class _SavedGridScreenState extends ConsumerState<SavedGridScreen> {
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: Text(
-                  'Your favorite posts, all in one place.',
+                  'Your saved posts and reels, all in one place.',
                   style: TextStyle(
                     fontSize: 13,
                     color: context.palette.textMuted,
@@ -150,10 +188,17 @@ class _SavedGridScreenState extends ConsumerState<SavedGridScreen> {
                   ),
                 ),
                 data: (entries) {
-                  final items = _filter(entries);
-                  if (items.isEmpty) {
+                  final savedReels =
+                      reelsAsync.valueOrNull ?? const <SavedReel>[];
+                  final items = <_GridItem>[
+                    for (final entry in entries) _GridItem.post(entry),
+                    for (final saved in savedReels) _GridItem.reel(saved),
+                  ];
+                  final filtered = _filter(items);
+                  if (filtered.isEmpty) {
                     return Center(
-                      child: Column(
+                      child: SingleChildScrollView(
+                        child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(
@@ -172,7 +217,7 @@ class _SavedGridScreenState extends ConsumerState<SavedGridScreen> {
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            'Saved posts will appear here',
+                            'Saved posts and reels will appear here',
                             style: TextStyle(
                               color: context.palette.textMuted,
                               fontSize: 12,
@@ -189,6 +234,7 @@ class _SavedGridScreenState extends ConsumerState<SavedGridScreen> {
                           ),
                         ],
                       ),
+                      ),
                     );
                   }
                   return RefreshIndicator(
@@ -199,8 +245,9 @@ class _SavedGridScreenState extends ConsumerState<SavedGridScreen> {
                         ref.invalidate(_savedGridProvider(uid));
                         await ref.read(_savedGridProvider(uid).future);
                       }
+                      ref.invalidate(savedReelsStreamProvider);
                     },
-                    child: _buildGrid(items),
+                    child: _buildGrid(filtered),
                   );
                 },
               ),
@@ -208,7 +255,6 @@ class _SavedGridScreenState extends ConsumerState<SavedGridScreen> {
           ],
         ),
       ),
-      bottomNavigationBar: const PostgramNavHost(activeIndex: 0),
     );
   }
 
@@ -298,27 +344,31 @@ class _SavedGridScreenState extends ConsumerState<SavedGridScreen> {
       child: Row(
         children: List.generate(_tabs.length, (index) {
           final isSelected = _selectedTab == index;
-          return GestureDetector(
-            onTap: () => setState(() => _selectedTab = index),
-            child: Container(
-              margin: const EdgeInsets.only(right: 20),
-              padding: const EdgeInsets.only(bottom: 6),
-              decoration: BoxDecoration(
-                border: Border(
-                  bottom: BorderSide(
-                    color: isSelected
-                        ? const Color(0xFF8B5CF6)
-                        : Colors.transparent,
-                    width: 2.5,
+          return Expanded(
+            child: GestureDetector(
+              onTap: () => setState(() => _selectedTab = index),
+              child: Container(
+                margin: const EdgeInsets.only(right: 20),
+                padding: const EdgeInsets.only(bottom: 6),
+                decoration: BoxDecoration(
+                  border: Border(
+                    bottom: BorderSide(
+                      color: isSelected
+                          ? const Color(0xFF8B5CF6)
+                          : Colors.transparent,
+                      width: 2.5,
+                    ),
                   ),
                 ),
-              ),
-              child: Text(
-                _tabs[index],
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                  color: isSelected ? Colors.white : context.palette.textMuted,
+                child: Text(
+                  _tabs[index],
+                  textAlign: TextAlign.center,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                    color: isSelected ? Colors.white : context.palette.textMuted,
+                  ),
                 ),
               ),
             ),
@@ -328,8 +378,10 @@ class _SavedGridScreenState extends ConsumerState<SavedGridScreen> {
     );
   }
 
-  Widget _buildGrid(List<BookmarkEntry> entries) {
-    final visible = entries.where((entry) => entry.isAvailable).toList();
+  Widget _buildGrid(List<_GridItem> items) {
+    final visible = items
+        .where((item) => item.isReel || (item.entry?.isAvailable ?? false))
+        .toList();
     return GridView.builder(
       physics: const AlwaysScrollableScrollPhysics(
         parent: BouncingScrollPhysics(),
@@ -343,7 +395,96 @@ class _SavedGridScreenState extends ConsumerState<SavedGridScreen> {
       ),
       itemCount: visible.length,
       itemBuilder: (context, index) {
-        final entry = visible[index];
+        final item = visible[index];
+        if (item.isReel) {
+          final reel = item.reel!;
+          final thumb = reel.coverImageUrl ?? reel.thumbnailUrl ?? '';
+          return GestureDetector(
+            onTap: () => context.push('/reels/${reel.id}'),
+            onLongPress: () => _showReelActions(context, reel),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (thumb.isNotEmpty)
+                  Image.network(
+                    thumb,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => _fallbackTile(index),
+                  )
+                else
+                  _fallbackTile(index),
+                Positioned(
+                  top: 6,
+                  right: 6,
+                  child: GestureDetector(
+                    onTap: () => _unsaveReel(reel),
+                    child: Container(
+                      padding: const EdgeInsets.all(3),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.4),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: const Icon(
+                        Icons.bookmark_rounded,
+                        size: 14,
+                        color: Color(0xFFFFC107),
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  left: 6,
+                  bottom: 6,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.45),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.play_arrow_rounded,
+                          color: Colors.white,
+                          size: 12,
+                        ),
+                        SizedBox(width: 2),
+                        Text(
+                          'Reel',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 9,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                Center(
+                  child: Container(
+                    width: 32,
+                    height: 32,
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.35),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      Icons.play_arrow_rounded,
+                      color: context.palette.textPrimary,
+                      size: 20,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+        final entry = item.entry!;
         final post = entry.post!;
         final isVideo = post.videoUrl != null;
         final thumb = post.mediaUrls.isNotEmpty
@@ -407,6 +548,62 @@ class _SavedGridScreenState extends ConsumerState<SavedGridScreen> {
           ),
         );
       },
+    );
+  }
+
+  void _showReelActions(BuildContext context, ReelModel reel) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: context.palette.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(
+                Icons.open_in_new_rounded,
+                color: Color(0xFFA78BFA),
+              ),
+              title: const Text(
+                'Open reel',
+                style: TextStyle(color: Colors.white),
+              ),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                context.push('/reels/${reel.id}');
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.link_rounded, color: Color(0xFFA78BFA)),
+              title: const Text(
+                'Copy link',
+                style: TextStyle(color: Colors.white),
+              ),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                copyShareLink(context, '/reels/${reel.id}');
+              },
+            ),
+            ListTile(
+              leading: const Icon(
+                Icons.bookmark_remove_outlined,
+                color: Color(0xFFF87171),
+              ),
+              title: const Text(
+                'Remove from saved',
+                style: TextStyle(color: Color(0xFFF87171)),
+              ),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                _unsaveReel(reel);
+              },
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -492,4 +689,24 @@ class _SavedGridScreenState extends ConsumerState<SavedGridScreen> {
       ),
     );
   }
+}
+
+/// A unified saved grid item — a saved post ([entry]) or a saved reel ([reel])
+/// — so both merge into one chronologically-sorted grid.
+class _GridItem {
+  _GridItem.post(BookmarkEntry entry)
+    : entry = entry,
+      reel = null,
+      savedAt = entry.savedAt;
+
+  _GridItem.reel(SavedReel saved)
+    : entry = null,
+      reel = saved.reel,
+      savedAt = saved.savedAt;
+
+  final BookmarkEntry? entry;
+  final ReelModel? reel;
+  final DateTime savedAt;
+
+  bool get isReel => reel != null;
 }

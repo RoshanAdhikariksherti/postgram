@@ -1,13 +1,21 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
+import 'package:postgram/features/audio_library/models/audio_track_model.dart';
+import 'package:postgram/shared/models/story_model.dart';
 
 /// Story text editor matching UIUX `x (26).png` and editor tools `x (71).png`.
 ///
-/// Small controls from the mockup: canvas text, undo/redo, font style chips
-/// (Modern / Classic / Elegant / Bold / Typewriter), text colour swatches,
-/// background swatches and the right-hand tool rail (Text, Sticker, Music,
-/// GIF, Draw, Effects, Filter, Crop, Caption).
+/// Renders text, drawings, stickers, music tag, and GIF overlays onto a story
+/// canvas, captures it as an image, and routes to `/stories/create` for
+/// publishing.
 
 class StoryTextEditorScreen extends StatefulWidget {
   const StoryTextEditorScreen({super.key, this.initialText});
@@ -19,8 +27,10 @@ class StoryTextEditorScreen extends StatefulWidget {
 }
 
 class _StoryTextEditorScreenState extends State<StoryTextEditorScreen> {
+  final GlobalKey _canvasKey = GlobalKey();
   late TextEditingController _controller;
   final FocusNode _textFocusNode = FocusNode();
+
   int _fontIndex = 0;
   int _textColorIndex = 0;
   int _bgIndex = 3;
@@ -28,22 +38,28 @@ class _StoryTextEditorScreenState extends State<StoryTextEditorScreen> {
   bool _captionStyle = false;
   bool _textGlow = false;
   bool _restoringText = false;
+  bool _isExporting = false;
+
   String _lastText = '';
   final List<String> _undoStack = [];
   final List<String> _redoStack = [];
   List<_StoryStroke> _strokes = [];
 
+  Map<String, String>? _selectedSticker;
+  AudioTrackModel? _selectedMusic;
+  String? _selectedGifUrl;
+
   final _fonts = ['Modern', 'Classic', 'Elegant', 'Bold', 'Typewriter'];
 
   List<Color> get _textColors => [
-    context.palette.surface,
-    const Color(0xFFF472B6),
-    const Color(0xFFA78BFA),
-    const Color(0xFF60A5FA),
-    const Color(0xFF34D399),
-    const Color(0xFFFBBF24),
-    const Color(0xFFF87171),
-  ];
+        context.palette.surface,
+        const Color(0xFFF472B6),
+        const Color(0xFFA78BFA),
+        const Color(0xFF60A5FA),
+        const Color(0xFF34D399),
+        const Color(0xFFFBBF24),
+        const Color(0xFFF87171),
+      ];
 
   final _bgColors = [
     const Color(0xFF1E1B4B),
@@ -109,6 +125,95 @@ class _StoryTextEditorScreenState extends State<StoryTextEditorScreen> {
     setState(() => _drawMode = enabled);
   }
 
+  Future<void> _pickSticker() async {
+    final result = await context.push<Map<String, String>>('/story/stickers');
+    if (result != null && mounted) {
+      setState(() => _selectedSticker = result);
+    }
+  }
+
+  Future<void> _pickMusic() async {
+    final result = await context.push<AudioTrackModel>('/audio-library');
+    if (result != null && mounted) {
+      setState(() => _selectedMusic = result);
+    }
+  }
+
+  Future<void> _pickGif() async {
+    final result = await context.push<String>('/gif-picker');
+    if (result != null && result.isNotEmpty && mounted) {
+      setState(() => _selectedGifUrl = result);
+    }
+  }
+
+  Future<void> _finishAndContinue() async {
+    if (_isExporting) return;
+
+    final hasContent = _controller.text.trim().isNotEmpty ||
+        _strokes.isNotEmpty ||
+        _selectedSticker != null ||
+        _selectedMusic != null ||
+        _selectedGifUrl != null;
+
+    if (!hasContent) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text('Add text, drawing, sticker, or music first.')),
+      );
+      return;
+    }
+
+    FocusScope.of(context).unfocus();
+    setState(() => _isExporting = true);
+
+    try {
+      // Wait for cursor/keyboard unfocus to settle before capturing canvas.
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      final boundary = _canvasKey.currentContext?.findRenderObject()
+          as RenderRepaintBoundary?;
+      if (boundary == null) {
+        throw StateError('Story canvas is not ready.');
+      }
+      final image = await boundary.toImage(pixelRatio: 2.0);
+      final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+      if (byteData == null) {
+        throw StateError('Could not render story image.');
+      }
+      final bytes = byteData.buffer.asUint8List();
+
+      late final XFile xFile;
+      if (kIsWeb) {
+        xFile = XFile.fromData(
+          bytes,
+          name: 'story_text_${DateTime.now().millisecondsSinceEpoch}.png',
+          mimeType: 'image/png',
+        );
+      } else {
+        final dir = await getTemporaryDirectory();
+        final file = File(
+          '${dir.path}${Platform.pathSeparator}'
+          'story_text_${DateTime.now().microsecondsSinceEpoch}.png',
+        );
+        await file.writeAsBytes(bytes, flush: true);
+        xFile = XFile(file.path, mimeType: 'image/png');
+      }
+
+      if (!mounted) return;
+      context.pushReplacement('/stories/create', extra: {
+        'mediaFile': xFile,
+        'mediaType': StoryMediaType.image,
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not create story image: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isExporting = false);
+    }
+  }
+
   void _openBackgroundPicker() {
     showModalBottomSheet<void>(
       context: context,
@@ -171,20 +276,158 @@ class _StoryTextEditorScreenState extends State<StoryTextEditorScreen> {
       body: SafeArea(
         child: Stack(
           children: [
+            // Exportable Story Canvas (background, drawing, text, overlays)
             Positioned.fill(
-              child: IgnorePointer(
-                ignoring: !_drawMode,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onPanStart: _startStroke,
-                  onPanUpdate: _extendStroke,
-                  child: CustomPaint(
-                    painter: _StoryDrawingPainter(_strokes),
-                    size: Size.infinite,
+              child: RepaintBoundary(
+                key: _canvasKey,
+                child: Container(
+                  color: _bgColors[_bgIndex],
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          ignoring: !_drawMode,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onPanStart: _startStroke,
+                            onPanUpdate: _extendStroke,
+                            child: CustomPaint(
+                              painter: _StoryDrawingPainter(_strokes),
+                              size: Size.infinite,
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (_selectedMusic != null)
+                        Positioned(
+                          top: 84,
+                          left: 20,
+                          child: GestureDetector(
+                            onTap: () => setState(() => _selectedMusic = null),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: Colors.black54,
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.music_note_rounded,
+                                      color: Colors.white, size: 15),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    '${_selectedMusic!.title} · ${_selectedMusic!.artist}',
+                                    style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (_selectedGifUrl != null)
+                        Positioned(
+                          bottom: 210,
+                          left: 24,
+                          child: GestureDetector(
+                            onTap: () => setState(() => _selectedGifUrl = null),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(12),
+                              child: Image.network(
+                                _selectedGifUrl!,
+                                width: 110,
+                                height: 110,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, __, ___) =>
+                                    const SizedBox.shrink(),
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (_selectedSticker != null)
+                        Positioned(
+                          bottom: 210,
+                          right: 76,
+                          child: GestureDetector(
+                            onTap: () =>
+                                setState(() => _selectedSticker = null),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 14, vertical: 8),
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(_selectedSticker!['emoji'] ?? '✨',
+                                      style: const TextStyle(fontSize: 20)),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    _selectedSticker!['label'] ?? '',
+                                    style: const TextStyle(
+                                      color: Colors.black87,
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      // Canvas text field.
+                      Center(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 40),
+                          child: TextField(
+                            controller: _controller,
+                            focusNode: _textFocusNode,
+                            autofocus: !_drawMode,
+                            enabled: !_drawMode,
+                            maxLines: null,
+                            textAlign:
+                                _captionStyle ? TextAlign.left : TextAlign.center,
+                            style: TextStyle(
+                              color: _textColors[_textColorIndex],
+                              fontSize: _captionStyle ? 19 : 34,
+                              fontWeight: _fontIndex == 3
+                                  ? FontWeight.w800
+                                  : FontWeight.w600,
+                              fontFamily: _fontIndex == 4 ? 'monospace' : null,
+                              fontStyle: _fontIndex == 2
+                                  ? FontStyle.italic
+                                  : FontStyle.normal,
+                              height: 1.3,
+                              shadows: [
+                                Shadow(
+                                    color: _textGlow
+                                        ? _textColors[_textColorIndex]
+                                            .withValues(alpha: 0.8)
+                                        : Colors.black38,
+                                    blurRadius: _textGlow ? 18 : 8,
+                                    offset: const Offset(0, 2)),
+                              ],
+                            ),
+                            decoration: const InputDecoration(
+                              border: InputBorder.none,
+                              hintText: 'Start typing...',
+                              hintStyle: TextStyle(color: Colors.white54),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
             ),
+
             // Top bar: close, undo, redo, Done.
             Positioned(
               top: 8,
@@ -193,7 +436,7 @@ class _StoryTextEditorScreenState extends State<StoryTextEditorScreen> {
               child: Row(
                 children: [
                   IconButton(
-                    onPressed: () => context.pop(),
+                    onPressed: _isExporting ? null : () => context.pop(),
                     icon: const Icon(Icons.close_rounded, color: Colors.white),
                   ),
                   const Spacer(),
@@ -215,7 +458,7 @@ class _StoryTextEditorScreenState extends State<StoryTextEditorScreen> {
                   ),
                   const SizedBox(width: 4),
                   TextButton(
-                    onPressed: () => context.pop(),
+                    onPressed: _isExporting ? null : _finishAndContinue,
                     style: TextButton.styleFrom(
                       backgroundColor: context.palette.brand,
                       foregroundColor: context.palette.onBrand,
@@ -224,9 +467,18 @@ class _StoryTextEditorScreenState extends State<StoryTextEditorScreen> {
                       shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(10)),
                     ),
-                    child: const Text('Done',
-                        style: TextStyle(
-                            fontWeight: FontWeight.w700, fontSize: 13)),
+                    child: _isExporting
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Text('Done',
+                            style: TextStyle(
+                                fontWeight: FontWeight.w700, fontSize: 13)),
                   ),
                 ],
               ),
@@ -242,12 +494,12 @@ class _StoryTextEditorScreenState extends State<StoryTextEditorScreen> {
                     _setDrawMode(false);
                     _textFocusNode.requestFocus();
                   }),
-                  _tool(Icons.emoji_emotions_outlined, 'Sticker',
-                      () => context.push('/story/stickers')),
-                  _tool(Icons.music_note_rounded, 'Music',
-                      () => context.push('/audio-library')),
-                  _tool(Icons.gif_box_outlined, 'GIF',
-                      () => context.push('/gif-picker')),
+                  _tool(Icons.emoji_emotions_outlined, 'Sticker', _pickSticker,
+                      selected: _selectedSticker != null),
+                  _tool(Icons.music_note_rounded, 'Music', _pickMusic,
+                      selected: _selectedMusic != null),
+                  _tool(Icons.gif_box_outlined, 'GIF', _pickGif,
+                      selected: _selectedGifUrl != null),
                   _tool(
                     Icons.brush_outlined,
                     'Draw',
@@ -260,51 +512,17 @@ class _StoryTextEditorScreenState extends State<StoryTextEditorScreen> {
                   _tool(Icons.filter_vintage_rounded, 'Filter',
                       _openBackgroundPicker),
                   _tool(Icons.cleaning_services_outlined, 'Clear', () {
-                    setState(() => _strokes = []);
+                    setState(() {
+                      _strokes = [];
+                      _selectedSticker = null;
+                      _selectedMusic = null;
+                      _selectedGifUrl = null;
+                    });
                   }),
                   _tool(Icons.closed_caption_off_rounded, 'Caption',
                       () => setState(() => _captionStyle = !_captionStyle),
                       selected: _captionStyle),
                 ],
-              ),
-            ),
-
-            // Canvas text field.
-            Center(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 40),
-                child: TextField(
-                  controller: _controller,
-                  focusNode: _textFocusNode,
-                  autofocus: !_drawMode,
-                  enabled: !_drawMode,
-                  maxLines: null,
-                  textAlign: _captionStyle ? TextAlign.left : TextAlign.center,
-                  style: TextStyle(
-                    color: _textColors[_textColorIndex],
-                    fontSize: _captionStyle ? 19 : 34,
-                    fontWeight:
-                        _fontIndex == 3 ? FontWeight.w800 : FontWeight.w600,
-                    fontFamily: _fontIndex == 4 ? 'monospace' : null,
-                    fontStyle:
-                        _fontIndex == 2 ? FontStyle.italic : FontStyle.normal,
-                    height: 1.3,
-                    shadows: [
-                      Shadow(
-                          color: _textGlow
-                              ? _textColors[_textColorIndex]
-                                  .withValues(alpha: 0.8)
-                              : Colors.black38,
-                          blurRadius: _textGlow ? 18 : 8,
-                          offset: const Offset(0, 2)),
-                    ],
-                  ),
-                  decoration: const InputDecoration(
-                    border: InputBorder.none,
-                    hintText: 'Start typing...',
-                    hintStyle: TextStyle(color: Colors.white54),
-                  ),
-                ),
               ),
             ),
 
@@ -397,17 +615,16 @@ class _StoryTextEditorScreenState extends State<StoryTextEditorScreen> {
                             fontSize: 11,
                             fontWeight: FontWeight.w600)),
                     const SizedBox(height: 8),
-                    Row(
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
                       children: [
-                        for (int i = 0; i < _bgColors.length; i++) ...[
+                        for (int i = 0; i < _bgColors.length; i++)
                           _swatch(
                             _bgColors[i],
                             _bgIndex == i,
                             () => setState(() => _bgIndex = i),
                           ),
-                          if (i != _bgColors.length - 1)
-                            const SizedBox(width: 10),
-                        ],
                       ],
                     ),
                   ],

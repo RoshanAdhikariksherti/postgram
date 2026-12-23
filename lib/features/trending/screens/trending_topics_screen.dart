@@ -7,7 +7,6 @@ import 'package:postgram/core/design_system/borders.dart';
 
 import 'package:postgram/core/design_system/typography.dart';
 import 'package:postgram/core/design_system/components/buttons.dart';
-import 'package:postgram/core/design_system/components/postgram_nav_bar.dart';
 import 'package:postgram/core/design_system/shadows.dart';
 import 'package:postgram/features/trending/models/trending_topic_model.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
@@ -115,7 +114,6 @@ class _TrendingTopicsScreenState extends ConsumerState<TrendingTopicsScreen> {
           _buildFooter(context, state, controller),
         ],
       ),
-      bottomNavigationBar: const PostgramNavHost(activeIndex: 1),
     );
   }
 
@@ -187,7 +185,8 @@ class _TrendingTopicsScreenState extends ConsumerState<TrendingTopicsScreen> {
 
     if (state.filteredTopics.isEmpty && !state.topicList.isLoading) {
       return Center(
-        child: Column(
+        child: SingleChildScrollView(
+          child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Icon(
@@ -204,6 +203,7 @@ class _TrendingTopicsScreenState extends ConsumerState<TrendingTopicsScreen> {
             ),
           ],
         ),
+        ),
       );
     }
 
@@ -213,12 +213,10 @@ class _TrendingTopicsScreenState extends ConsumerState<TrendingTopicsScreen> {
         horizontal: PostgramSpacing.screenPaddingHorizontal,
         vertical: PostgramSpacing.space2,
       ),
-      itemCount: state.filteredTopics.length +
-          (state.hasMore ? 1 : 0) +
-          1, // +1 for footer
+      itemCount: state.filteredTopics.length + (state.hasMore ? 1 : 0),
       itemBuilder: (context, index) {
         if (index == state.filteredTopics.length) {
-          // Loading more indicator
+          // Loading-more indicator (only rendered while [hasMore] is true)
           return Center(
             child: Padding(
               padding: EdgeInsets.all(PostgramSpacing.space4),
@@ -301,10 +299,13 @@ class _TrendingTopicsScreenState extends ConsumerState<TrendingTopicsScreen> {
           // Topic info
           Expanded(
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   topic.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: PostgramTypography.heading4Style(context).copyWith(
                     fontWeight: PostgramTypography.weightBold,
                     color: context.palette.textPrimary,
@@ -313,6 +314,8 @@ class _TrendingTopicsScreenState extends ConsumerState<TrendingTopicsScreen> {
                 const SizedBox(height: PostgramSpacing.space1),
                 Text(
                   topic.hashtagsDisplay,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: PostgramTypography.captionSmallStyle(context).copyWith(
                     color: context.palette.textMuted,
                   ),
@@ -330,33 +333,40 @@ class _TrendingTopicsScreenState extends ConsumerState<TrendingTopicsScreen> {
             ),
           ),
 
-          // Trend indicator
-          Container(
-            padding: const EdgeInsets.symmetric(
-              horizontal: PostgramSpacing.space2,
-              vertical: PostgramSpacing.space1,
-            ),
-            decoration: BoxDecoration(
-              color: topic.direction.color.withValues(alpha: 0.1),
-              borderRadius: PostgramBorders.pillRadius,
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  topic.direction.icon,
-                  size: PostgramIcons.xs,
-                  color: topic.direction.color,
-                ),
-                const SizedBox(width: PostgramSpacing.space1),
-                Text(
-                  topic.direction.indicator,
-                  style: PostgramTypography.captionSmallStyle(context).copyWith(
+          // Trend indicator — Flexible so a long "Rising Fast" label can
+          // ellipsize instead of forcing the row wider than the screen.
+          Flexible(
+            child: Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: PostgramSpacing.space2,
+                vertical: PostgramSpacing.space1,
+              ),
+              decoration: BoxDecoration(
+                color: topic.direction.color.withValues(alpha: 0.1),
+                borderRadius: PostgramBorders.pillRadius,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    topic.direction.icon,
+                    size: PostgramIcons.xs,
                     color: topic.direction.color,
-                    fontWeight: FontWeight.w500,
                   ),
-                ),
-              ],
+                  const SizedBox(width: PostgramSpacing.space1),
+                  Flexible(
+                    child: Text(
+                      topic.direction.indicator,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PostgramTypography.captionSmallStyle(context).copyWith(
+                        color: topic.direction.color,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
 
@@ -403,38 +413,47 @@ class _TrendingTopicsScreenState extends ConsumerState<TrendingTopicsScreen> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Row(
-            children: [
-              Icon(
-                Icons.trending_up_rounded,
-                size: PostgramIcons.sm,
-                color: context.palette.brand,
-              ),
-              const SizedBox(width: PostgramSpacing.space1),
-              Text(
-                'Trends update in real time',
-                style: PostgramTypography.captionSmallStyle(context).copyWith(
-                  color: context.palette.textSecondary,
+          Expanded(
+            child: Row(
+              children: [
+                Icon(
+                  Icons.trending_up_rounded,
+                  size: PostgramIcons.sm,
+                  color: context.palette.brand,
                 ),
-              ),
-              const SizedBox(width: PostgramSpacing.space2),
-              Container(
-                width: 4,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: context.palette.textMuted,
-                  shape: BoxShape.circle,
+                const SizedBox(width: PostgramSpacing.space1),
+                Flexible(
+                  child: Text(
+                    'Trends update in real time',
+                    overflow: TextOverflow.ellipsis,
+                    style: PostgramTypography.captionSmallStyle(context).copyWith(
+                      color: context.palette.textSecondary,
+                    ),
+                  ),
                 ),
-              ),
-              const SizedBox(width: PostgramSpacing.space2),
-              Text(
-                'Last updated ${controller.lastUpdated != null ? DateFormat('h:mm a').format(controller.lastUpdated!) : 'just now'}',
-                style: PostgramTypography.captionSmallStyle(context).copyWith(
-                  color: context.palette.textMuted,
+                const SizedBox(width: PostgramSpacing.space2),
+                Container(
+                  width: 4,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: context.palette.textMuted,
+                    shape: BoxShape.circle,
+                  ),
                 ),
-              ),
-            ],
+                const SizedBox(width: PostgramSpacing.space2),
+                Flexible(
+                  child: Text(
+                    'Last updated ${controller.lastUpdated != null ? DateFormat('h:mm a').format(controller.lastUpdated!) : 'just now'}',
+                    overflow: TextOverflow.ellipsis,
+                    style: PostgramTypography.captionSmallStyle(context).copyWith(
+                      color: context.palette.textMuted,
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
+          const SizedBox(width: 8),
           PostgramTextButton(
             text: 'See More',
             onPressed: () => controller.loadMore(),

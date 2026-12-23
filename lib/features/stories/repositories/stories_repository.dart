@@ -5,6 +5,7 @@ import 'dart:typed_data' show Uint8List;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:postgram/core/services/storage/cloudinary_admin_client.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
 import 'package:postgram/core/services/storage/media_storage_service.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -67,6 +68,7 @@ class StoriesRepository {
     String audience = 'everyone',
     List<String> allowedViewerUids = const [],
     StoryQuestionSticker? questionSticker,
+    bool saveToArchive = true,
     void Function(double? progress)? onUploadProgress,
   }) async {
     final extension = _storageExtension(mediaFile, mediaType);
@@ -110,6 +112,7 @@ class StoriesRepository {
               folder: folder,
               fileName: fileName,
               contentType: contentType,
+              maxBytes: MediaSizeLimits.storyMaxVideoBytes,
               onProgress: (p) => onUploadProgress?.call(p),
             )
           : await mediaStorage.uploadImageBytes(
@@ -117,6 +120,7 @@ class StoriesRepository {
               folder: folder,
               fileName: fileName,
               contentType: contentType,
+              maxBytes: MediaSizeLimits.postMaxImageBytes,
               onProgress: (p) => onUploadProgress?.call(p),
             );
       mediaUrl = uploadResult.url;
@@ -163,6 +167,7 @@ class StoriesRepository {
       questionSticker: questionSticker,
       createdAt: now,
       expiresAt: expiresAt,
+      saveToArchive: saveToArchive,
     );
 
     try {
@@ -279,6 +284,123 @@ class StoriesRepository {
       await _deleteUploadedBestEffort(mediaUrl);
     }
     await archiveRef.delete();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Dynamic archive system
+  // ---------------------------------------------------------------------------
+
+  /// The author's default "save expired stories to archive" preference.
+  /// Defaults to true so existing accounts keep archiving.
+  Future<bool> getAutoArchivePreference(String authorUid) async {
+    final profile = await _firestore.collection('users').doc(authorUid).get();
+    final value = profile.data()?['storyAutoArchive'];
+    return value is bool ? value : true;
+  }
+
+  Future<void> setAutoArchivePreference(String authorUid, bool enabled) async {
+    await _firestore
+        .collection('users')
+        .doc(authorUid)
+        .set({'storyAutoArchive': enabled}, SetOptions(merge: true));
+  }
+
+  /// Copies an active story into `story_archive` and removes it from the live
+  /// collection immediately (no waiting for the cleanup cron). Owner only.
+  /// Returns the archived story id; throws if the story is missing or not owned.
+  Future<String> archiveStoryNow({
+    required String storyId,
+    required String authorUid,
+    required String currentUid,
+  }) async {
+    if (authorUid != currentUid) {
+      throw StateError('Only the story owner can archive it.');
+    }
+    final activeRef =
+        _firestore.collection(AppConstants.storiesCollection).doc(storyId);
+    final snapshot = await activeRef.get();
+    final data = snapshot.data();
+    if (data == null) {
+      // Already archived is a no-op so the UI can stay consistent.
+      final existing =
+          await _firestore.collection('story_archive').doc(storyId).get();
+      if (existing.exists) return storyId;
+      throw StateError('Story was not found.');
+    }
+    final archived = Map<String, dynamic>.from(data)
+      ..['archivedAt'] = DateTime.now().toIso8601String()
+      ..['saveToArchive'] = true;
+    await _firestore.collection('story_archive').doc(storyId).set(archived);
+    await activeRef.delete();
+    return storyId;
+  }
+
+  /// Re-publishes an archived story as a fresh active story (new id, new
+  /// expiry window). Keeps the original in the archive. Returns the new id.
+  Future<String> reshareFromArchive({
+    required String storyId,
+    required String authorUid,
+    required String currentUid,
+  }) async {
+    if (authorUid != currentUid) {
+      throw StateError('Only the story owner can re-share it.');
+    }
+    final archivedRef = _firestore.collection('story_archive').doc(storyId);
+    final snapshot = await archivedRef.get();
+    final data = snapshot.data();
+    if (data == null) {
+      throw StateError('Archived story was not found.');
+    }
+    final now = DateTime.now();
+    final newRef =
+        _firestore.collection(AppConstants.storiesCollection).doc();
+    final repost = Map<String, dynamic>.from(data)
+      ..remove('archivedAt')
+      ..['id'] = newRef.id
+      ..['createdAt'] = now.toIso8601String()
+      ..['expiresAt'] =
+          now.add(const Duration(hours: AppConstants.storyDurationHours))
+              .toIso8601String()
+      // Viewer stats reset for a fresh share; the archive copy keeps history.
+      ..['viewerUids'] = const <String>[];
+    await newRef.set(repost);
+    return newRef.id;
+  }
+
+  /// Client-side sweep: moves any of the author's expired stories into the
+  /// archive (or deletes them when `saveToArchive` is false) without waiting
+  /// for the scheduled function. Runs when the archive opens so it feels
+  /// instant and works even where the cron is not deployed.
+  /// Returns the number of stories archived.
+  Future<int> autoArchiveExpiredOwn(String authorUid) async {
+    final nowISO = DateTime.now().toIso8601String();
+    final expired = await _firestore
+        .collection(AppConstants.storiesCollection)
+        .where('authorUid', isEqualTo: authorUid)
+        .where('expiresAt', isLessThanOrEqualTo: nowISO)
+        .limit(200)
+        .get();
+    if (expired.docs.isEmpty) return 0;
+
+    int archivedCount = 0;
+    for (final doc in expired.docs) {
+      final data = doc.data();
+      final save = data['saveToArchive'] is bool
+          ? data['saveToArchive'] as bool
+          : await getAutoArchivePreference(authorUid);
+      if (save) {
+        final archived = Map<String, dynamic>.from(data)
+          ..['archivedAt'] = DateTime.now().toIso8601String()
+          ..['saveToArchive'] = true;
+        await _firestore
+            .collection('story_archive')
+            .doc(doc.id)
+            .set(archived);
+        archivedCount++;
+      }
+      await doc.reference.delete();
+    }
+    return archivedCount;
   }
 
   Future<String> getPreferredAudience(String authorUid) async {
@@ -409,7 +531,9 @@ class StoriesRepository {
             profile['username']?.toString() ??
             'Viewer',
         'username': profile['username']?.toString() ?? '',
-        'photoUrl': profile['photoURL']?.toString(),
+        'photoUrl': profile['photoUrl']?.toString() ??
+            profile['photoURL']?.toString() ??
+            profile['avatarUrl']?.toString(),
       };
     });
   }

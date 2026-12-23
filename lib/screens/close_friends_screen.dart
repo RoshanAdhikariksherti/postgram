@@ -1,14 +1,21 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import 'package:postgram/core/widgets/app_logo.dart';
-import 'package:go_router/go_router.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:postgram/core/theme/design_tokens.dart';
+import 'package:postgram/core/widgets/app_logo.dart';
+import 'package:postgram/core/widgets/avatar_widget.dart';
+import 'package:postgram/features/close_friends/repositories/close_friends_repository.dart';
 import 'package:postgram/features/followers/repositories/follow_repository.dart';
 import 'package:postgram/shared/models/user_profile.dart';
-import 'package:postgram/core/theme/design_tokens.dart';
 
-/// Close Friends selection screen matching a (62).png
+/// Close Friends selection screen.
+///
+/// Fully live: the checked state comes from [myCloseFriendIdsProvider] (a live
+/// `users/{uid}/closeFriends` stream) and the candidate pool merges the user's
+/// following list with anyone already on the list, so a friend you unfollowed
+/// still shows until you remove them. Tapping a row adds/removes immediately —
+/// no separate "save" step — and the change syncs across devices on its own.
 class CloseFriendsScreen extends ConsumerStatefulWidget {
   const CloseFriendsScreen({super.key});
 
@@ -17,94 +24,9 @@ class CloseFriendsScreen extends ConsumerStatefulWidget {
 }
 
 class _CloseFriendsScreenState extends ConsumerState<CloseFriendsScreen> {
-  List<UserProfile> _friends = [];
-  List<UserProfile> _filteredFriends = [];
-  final Set<String> _selected = {};
   final TextEditingController _searchController = TextEditingController();
-  bool _loading = true;
-  bool _saving = false;
-
-  // No fake/demo friends — real following list from Firestore only.
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid == null) {
-      setState(() => _loading = false);
-      return;
-    }
-    try {
-      final following = await ref
-          .read(followRepositoryProvider)
-          .getFollowing(uid, limit: 100);
-      final savedSnapshot = await FirebaseFirestore.instance
-          .collection('users')
-          .doc(uid)
-          .collection('closeFriends')
-          .get();
-      if (!mounted) return;
-
-      setState(() {
-        _friends = following;
-        _filteredFriends = following;
-        _selected
-          ..clear()
-          ..addAll(savedSnapshot.docs.map((doc) => doc.id));
-        _loading = false;
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _loading = false);
-    }
-  }
-
-  Future<void> _save() async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid == null) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Close friends updated')));
-      if (context.canPop()) context.pop();
-      return;
-    }
-    setState(() => _saving = true);
-    final firestore = FirebaseFirestore.instance;
-    final collection = firestore
-        .collection('users')
-        .doc(uid)
-        .collection('closeFriends');
-    try {
-      final existing = await collection.get();
-      final existingIds = existing.docs.map((doc) => doc.id).toSet();
-      final batch = firestore.batch();
-      for (final id in _selected.difference(existingIds)) {
-        batch.set(collection.doc(id), {
-          'addedAt': FieldValue.serverTimestamp(),
-        });
-      }
-      for (final id in existingIds.difference(_selected)) {
-        batch.delete(collection.doc(id));
-      }
-      await batch.commit();
-      if (!mounted) return;
-      setState(() => _saving = false);
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Close friends updated')));
-      if (context.canPop()) context.pop();
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _saving = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not save close friends')),
-      );
-    }
-  }
+  String _query = '';
+  final Set<String> _busy = {};
 
   @override
   void dispose() {
@@ -112,28 +34,75 @@ class _CloseFriendsScreenState extends ConsumerState<CloseFriendsScreen> {
     super.dispose();
   }
 
-  void _filterFriends(String query) {
-    setState(() {
-      final searchLower = query.toLowerCase();
-      _filteredFriends = _friends
-          .where(
-            (user) =>
-                user.displayName.toLowerCase().contains(searchLower) ||
-                user.username.toLowerCase().contains(searchLower),
-          )
-          .toList();
-    });
+  Future<void> _toggle(String friendUid) async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Sign in to manage Close Friends.')),
+      );
+      return;
+    }
+    final repo = ref.read(closeFriendsRepositoryProvider);
+    final isSelected =
+        ref.read(myCloseFriendIdsProvider).valueOrNull?.contains(friendUid) ??
+        false;
+    setState(() => _busy.add(friendUid));
+    try {
+      if (isSelected) {
+        await repo.removeCloseFriend(uid: uid, friendId: friendUid);
+      } else {
+        await repo.addCloseFriend(uid: uid, friendId: friendUid);
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not update close friends')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy.remove(friendUid));
+    }
   }
 
-  void _toggleUserSelection(String uid) {
-    setState(() {
-      if (!_selected.remove(uid)) _selected.add(uid);
-    });
-  }
+  void _onSearch(String value) => setState(() => _query = value.trim());
 
   @override
   Widget build(BuildContext context) {
     const primaryViolet = Color(0xFF6425ED);
+    final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
+
+    final selectedIds =
+        ref.watch(myCloseFriendIdsProvider).valueOrNull ?? <String>{};
+    final following =
+        ref.watch(profileFollowingProvider(uid)).valueOrNull ?? const [];
+    final closeFriends = ref.watch(myCloseFriendsProvider).valueOrNull ??
+        const <UserProfile>[];
+    final isLoading =
+        ref.watch(myCloseFriendIdsProvider).isLoading ||
+        ref.watch(profileFollowingProvider(uid)).isLoading;
+
+    // Merge following + current close friends (dedup by uid) so already-added
+    // friends who are no longer followed still appear (and can be removed).
+    final merged = <String, UserProfile>{};
+    for (final user in following) {
+      merged[user.uid] = user;
+    }
+    for (final user in closeFriends) {
+      merged.putIfAbsent(user.uid, () => user);
+    }
+
+    final lower = _query.toLowerCase();
+    final candidates = merged.values.where((user) {
+      if (lower.isEmpty) return true;
+      return user.displayName.toLowerCase().contains(lower) ||
+          user.username.toLowerCase().contains(lower);
+    }).toList()
+      // Selected first, then keep the existing following order.
+      ..sort((a, b) {
+        final aSel = selectedIds.contains(a.uid) ? 0 : 1;
+        final bSel = selectedIds.contains(b.uid) ? 0 : 1;
+        return aSel.compareTo(bSel);
+      });
 
     return Scaffold(
       backgroundColor: context.palette.background,
@@ -160,6 +129,15 @@ class _CloseFriendsScreenState extends ConsumerState<CloseFriendsScreen> {
           ),
         ),
         actions: [
+          if (selectedIds.isNotEmpty)
+            TextButton(
+              onPressed: () async {
+                for (final id in selectedIds.toList()) {
+                  await _toggle(id);
+                }
+              },
+              child: const Text('Clear all'),
+            ),
           IconButton(
             icon: const Icon(
               Icons.search_rounded,
@@ -175,8 +153,8 @@ class _CloseFriendsScreenState extends ConsumerState<CloseFriendsScreen> {
         children: [
           // Banner Card
           Container(
-            margin: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-            padding: const EdgeInsets.all(16),
+            margin: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: context.palette.surface,
               borderRadius: BorderRadius.circular(16),
@@ -237,7 +215,7 @@ class _CloseFriendsScreenState extends ConsumerState<CloseFriendsScreen> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Container(
-              height: 44,
+              height: 40,
               decoration: BoxDecoration(
                 color: context.palette.surface,
                 borderRadius: BorderRadius.circular(22),
@@ -245,7 +223,7 @@ class _CloseFriendsScreenState extends ConsumerState<CloseFriendsScreen> {
               ),
               child: TextField(
                 controller: _searchController,
-                onChanged: _filterFriends,
+                onChanged: _onSearch,
                 style: TextStyle(
                   fontSize: 14,
                   color: context.palette.textPrimary,
@@ -261,6 +239,15 @@ class _CloseFriendsScreenState extends ConsumerState<CloseFriendsScreen> {
                     color: context.palette.textSecondary,
                     size: 20,
                   ),
+                  suffixIcon: _query.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.close_rounded, size: 18),
+                          onPressed: () {
+                            _searchController.clear();
+                            _onSearch('');
+                          },
+                        )
+                      : null,
                   border: InputBorder.none,
                   contentPadding: const EdgeInsets.symmetric(vertical: 12),
                 ),
@@ -273,7 +260,9 @@ class _CloseFriendsScreenState extends ConsumerState<CloseFriendsScreen> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Text(
-              'FRIENDS',
+              selectedIds.isEmpty
+                  ? 'FRIENDS'
+                  : 'FRIENDS · ${selectedIds.length} selected',
               style: TextStyle(
                 color: context.palette.textSecondary,
                 fontSize: 12,
@@ -282,96 +271,166 @@ class _CloseFriendsScreenState extends ConsumerState<CloseFriendsScreen> {
               ),
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 4),
 
           // Friends List
           Expanded(
-            child: _loading
+            child: isLoading
                 ? const Center(
                     child: CircularProgressIndicator(color: primaryViolet),
                   )
-                : ListView.builder(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    itemCount: _filteredFriends.length,
-                    itemBuilder: (context, index) {
-                      final user = _filteredFriends[index];
-                      final isSelected = _selected.contains(user.uid);
-                      return GestureDetector(
-                        onTap: () => _toggleUserSelection(user.uid),
-                        child: Container(
-                          margin: const EdgeInsets.only(bottom: 8),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                          decoration: BoxDecoration(
-                            color: context.palette.surface,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Row(
-                            children: [
-                              CircleAvatar(
-                                radius: 22,
-                                backgroundColor: const Color(0xFFEDE8FA),
-                                child: Text(
-                                  user.displayName.isNotEmpty
-                                      ? user.displayName
-                                            .substring(0, 1)
-                                            .toUpperCase()
-                                      : '?',
-                                  style: const TextStyle(
-                                    color: primaryViolet,
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w700,
+                : candidates.isEmpty
+                    ? RefreshIndicator(
+                        onRefresh: () async {
+                          ref.invalidate(profileFollowingProvider(uid));
+                          ref.invalidate(myCloseFriendIdsProvider);
+                          ref.invalidate(myCloseFriendsProvider);
+                        },
+                        child: ListView(
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.all(32),
+                              child: Column(
+                                children: [
+                                  const SizedBox(height: 24),
+                                  Icon(
+                                    Icons.people_outline_rounded,
+                                    size: 52,
+                                    color: context.palette.textSecondary,
                                   ),
-                                ),
+                                  const SizedBox(height: 12),
+                                  Text(
+                                    merged.isEmpty
+                                        ? 'No following accounts yet'
+                                        : 'No matching people',
+                                    style: TextStyle(
+                                      color: context.palette.textPrimary,
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    merged.isEmpty
+                                        ? 'Follow people first to add them to your Close Friends list.'
+                                        : 'Try a different name or username.',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: context.palette.textSecondary,
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                  if (merged.isEmpty) ...[
+                                    const SizedBox(height: 16),
+                                    FilledButton.icon(
+                                      onPressed: () => context.push('/search'),
+                                      icon: const Icon(Icons.search_rounded),
+                                      label: const Text('Find people'),
+                                    ),
+                                  ],
+                                ],
                               ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
+                            ),
+                          ],
+                        ),
+                      )
+                    : RefreshIndicator(
+                        onRefresh: () async {
+                          ref.invalidate(profileFollowingProvider(uid));
+                          ref.invalidate(myCloseFriendIdsProvider);
+                          ref.invalidate(myCloseFriendsProvider);
+                        },
+                        child: ListView.builder(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          itemCount: candidates.length,
+                          itemBuilder: (context, index) {
+                            final user = candidates[index];
+                            final isSelected = selectedIds.contains(user.uid);
+                            final isBusy = _busy.contains(user.uid);
+                            return GestureDetector(
+                              onTap: isBusy ? null : () => _toggle(user.uid),
+                              child: Container(
+                                margin: const EdgeInsets.only(bottom: 8),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: context.palette.surface,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Row(
                                   children: [
-                                    Text(
-                                      user.displayName,
-                                      style: TextStyle(
-                                        color: context.palette.textPrimary,
-                                        fontSize: 14.5,
-                                        fontWeight: FontWeight.w700,
+                                    AvatarWidget(
+                                      photoUrl: user.photoUrl,
+                                      name: user.displayNameOrUsername,
+                                      radius: 22,
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            user.displayNameOrUsername,
+                                            style: TextStyle(
+                                              color:
+                                                  context.palette.textPrimary,
+                                              fontSize: 14.5,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                          if (user.username.isNotEmpty)
+                                            Text(
+                                              '@${user.username}',
+                                              style: TextStyle(
+                                                color:
+                                                    context.palette.textSecondary,
+                                                fontSize: 12,
+                                              ),
+                                            ),
+                                        ],
                                       ),
+                                    ),
+                                    Container(
+                                      width: 24,
+                                      height: 24,
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: isSelected
+                                            ? primaryViolet
+                                            : Colors.white,
+                                        border: Border.all(
+                                          color: isSelected
+                                              ? primaryViolet
+                                              : const Color(0xFFC9C4D8),
+                                          width: 2,
+                                        ),
+                                      ),
+                                      child: isBusy
+                                          ? const Padding(
+                                              padding: EdgeInsets.all(4),
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                                color: Colors.white,
+                                              ),
+                                            )
+                                          : isSelected
+                                              ? const Icon(
+                                                  Icons.check,
+                                                  color: Colors.white,
+                                                  size: 16,
+                                                )
+                                              : null,
                                     ),
                                   ],
                                 ),
                               ),
-                              // Radio/Checkbox Pill
-                              Container(
-                                width: 24,
-                                height: 24,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: isSelected
-                                      ? primaryViolet
-                                      : Colors.white,
-                                  border: Border.all(
-                                    color: isSelected
-                                        ? primaryViolet
-                                        : const Color(0xFFC9C4D8),
-                                    width: 2,
-                                  ),
-                                ),
-                                child: isSelected
-                                    ? const Icon(
-                                        Icons.check,
-                                        color: Colors.white,
-                                        size: 16,
-                                      )
-                                    : null,
-                              ),
-                            ],
-                          ),
+                            );
+                          },
                         ),
-                      );
-                    },
-                  ),
+                      ),
           ),
         ],
       ),
@@ -391,26 +450,32 @@ class _CloseFriendsScreenState extends ConsumerState<CloseFriendsScreen> {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  const Icon(
-                    Icons.people_outline_rounded,
-                    color: primaryViolet,
-                    size: 22,
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    '${_selected.length} people selected',
-                    style: const TextStyle(
+              Expanded(
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.people_outline_rounded,
                       color: primaryViolet,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
+                      size: 22,
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        '${selectedIds.length} people selected',
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: primaryViolet,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
               ElevatedButton(
-                onPressed: _saving ? null : _save,
+                onPressed: () =>
+                    context.canPop() ? context.pop() : context.go('/profile'),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: primaryViolet,
                   foregroundColor: Colors.white,
@@ -423,22 +488,10 @@ class _CloseFriendsScreenState extends ConsumerState<CloseFriendsScreen> {
                     borderRadius: BorderRadius.circular(20),
                   ),
                 ),
-                child: _saving
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : const Text(
-                        'Done',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
+                child: const Text(
+                  'Done',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                ),
               ),
             ],
           ),

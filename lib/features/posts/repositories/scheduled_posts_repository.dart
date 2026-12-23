@@ -123,6 +123,22 @@ class ScheduledPostsRepository {
         );
   }
 
+  /// Edit a scheduled post's caption and/or publish time in place.
+  Future<void> editScheduledPost({
+    required String postId,
+    String? content,
+    DateTime? scheduledFor,
+  }) async {
+    final uid = _uid;
+    if (uid == null) return;
+    await _ref.read(postRepositoryProvider).updateScheduledPost(
+          id: postId,
+          ownerUid: uid,
+          content: content,
+          scheduledFor: scheduledFor,
+        );
+  }
+
   /// Delete a scheduled post
   Future<void> deleteScheduledPost(String postId) async {
     final uid = _uid;
@@ -183,7 +199,14 @@ class ScheduledPostsRepository {
       audience: payload.audience,
       isSensitive: payload.isSensitive,
       spoilerText: payload.spoilerText,
-      pollId: payload.poll == null ? null : 'pending',
+      // A scheduled post has no live poll document yet — the real pollId is
+      // only minted by [PostRepository.createPost] when it publishes, and is
+      // then surfaced through the `posts` collection (see
+      // [getScheduledAndPublished]). Fabricating a placeholder here made
+      // `hasPoll` true and fed a non-existent id into the live poll widget,
+      // which rendered "This poll is no longer available". Keep the embedded
+      // question + options so the upcoming preview can still show the poll.
+      pollId: null,
       pollQuestion: payload.poll?.question,
       pollOptions: payload.poll?.toPollOptions(),
       scheduledFor: scheduled.scheduledFor,

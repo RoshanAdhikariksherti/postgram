@@ -27,6 +27,9 @@ class LiveStreamModel {
   final String? streamKey;
   final bool isPrivate;
   final bool allowGifts;
+  final bool allowComments;
+  final bool saveReplay;
+  final int peakViewers;
   final String? roomId;
   final String visualEffectId;
 
@@ -49,6 +52,9 @@ class LiveStreamModel {
     this.streamKey,
     this.isPrivate = false,
     this.allowGifts = true,
+    this.allowComments = true,
+    this.saveReplay = true,
+    this.peakViewers = 0,
     this.roomId,
     this.visualEffectId = 'original',
   });
@@ -89,6 +95,9 @@ class LiveStreamModel {
       streamKey: data['streamKey'],
       isPrivate: data['isPrivate'] ?? false,
       allowGifts: data['allowGifts'] ?? true,
+      allowComments: data['allowComments'] ?? true,
+      saveReplay: data['saveReplay'] ?? true,
+      peakViewers: data['peakViewers'] ?? 0,
       roomId: data['roomId'],
       visualEffectId: data['visualEffectId'] ?? 'original',
     );
@@ -114,6 +123,9 @@ class LiveStreamModel {
       'streamKey': streamKey,
       'isPrivate': isPrivate,
       'allowGifts': allowGifts,
+      'allowComments': allowComments,
+      'saveReplay': saveReplay,
+      'peakViewers': peakViewers,
       'roomId': roomId,
       'visualEffectId': visualEffectId,
     };
@@ -139,6 +151,9 @@ class LiveStreamModel {
     String? streamKey,
     bool? isPrivate,
     bool? allowGifts,
+    bool? allowComments,
+    bool? saveReplay,
+    int? peakViewers,
     String? roomId,
     String? visualEffectId,
   }) {
@@ -161,6 +176,9 @@ class LiveStreamModel {
       streamKey: streamKey ?? this.streamKey,
       isPrivate: isPrivate ?? this.isPrivate,
       allowGifts: allowGifts ?? this.allowGifts,
+      allowComments: allowComments ?? this.allowComments,
+      saveReplay: saveReplay ?? this.saveReplay,
+      peakViewers: peakViewers ?? this.peakViewers,
       roomId: roomId ?? this.roomId,
       visualEffectId: visualEffectId ?? this.visualEffectId,
     );
@@ -201,16 +219,19 @@ class LiveStreamModel {
   // Get formatted start time for scheduled streams
   String get formattedStartTime {
     if (scheduledStart != null) {
+      final start = scheduledStart!;
       final now = DateTime.now();
-      final diff = scheduledStart!.difference(now);
+      final diff = start.difference(now);
+      final hour24 = start.hour;
+      final h12 = hour24 % 12 == 0 ? 12 : hour24 % 12;
+      final amPm = hour24 >= 12 ? 'PM' : 'AM';
+      final clock =
+          '$h12:${start.minute.toString().padLeft(2, '0')} $amPm';
 
-      if (diff.inDays == 0) {
-        return 'Today • ${scheduledStart!.hour}:${scheduledStart!.minute.toString().padLeft(2, '0')} ${scheduledStart!.hour >= 12 ? 'PM' : 'AM'}';
-      } else if (diff.inDays == 1) {
-        return 'Tomorrow • ${scheduledStart!.hour}:${scheduledStart!.minute.toString().padLeft(2, '0')} ${scheduledStart!.hour >= 12 ? 'PM' : 'AM'}';
-      } else {
-        return '${scheduledStart!.month}/${scheduledStart!.day} • ${scheduledStart!.hour}:${scheduledStart!.minute.toString().padLeft(2, '0')} ${scheduledStart!.hour >= 12 ? 'PM' : 'AM'}';
-      }
+      if (diff.isNegative) return 'Starting soon';
+      if (diff.inDays == 0) return 'Today • $clock';
+      if (diff.inDays == 1) return 'Tomorrow • $clock';
+      return '${start.month}/${start.day} • $clock';
     }
     return '';
   }

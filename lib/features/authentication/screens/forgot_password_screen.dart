@@ -76,15 +76,6 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
                     children: [
                       const Center(child: _ShieldArt()),
                       const SizedBox(height: 22),
-                      const AuthTitle('Forgot Password?', fontSize: 22),
-                      const SizedBox(height: 10),
-                      const AuthSubtitle(
-                        'Don\'t worry, it happens. Enter the email address '
-                        'associated with your Postgram account, and we\'ll send '
-                        'you a link to reset your password.',
-                        fontSize: 13.5,
-                      ),
-                      const SizedBox(height: 22),
                       AuthField(
                         label: 'Email Address',
                         controller: _emailController,

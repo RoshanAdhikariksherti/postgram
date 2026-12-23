@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:postgram/core/config/app_constants.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
 import 'package:postgram/core/services/storage/media_storage_service.dart';
 import 'package:postgram/features/channels/models/channel_models.dart';
 import 'package:postgram/features/channels/repositories/channel_management.dart';
@@ -77,6 +78,7 @@ class ChannelRepository {
         channelPhoto,
         folder: 'channels/${docRef.id}',
         fileName: 'profile.jpg',
+        maxBytes: MediaSizeLimits.avatarMaxImageBytes,
       );
       photoUrl = result.url;
       await docRef.update({'photoUrl': photoUrl});
@@ -183,6 +185,7 @@ class ChannelRepository {
         mediaFile,
         folder: 'channels/$channelId/posts',
         fileName: '${DateTime.now().millisecondsSinceEpoch}.jpg',
+        maxBytes: MediaSizeLimits.postMaxImageBytes,
       );
       mediaUrl = result.url;
     }
@@ -265,6 +268,35 @@ class ChannelRepository {
       'updatedAt': FieldValue.serverTimestamp(),
     });
   }
+  Future<String> updateChannelPhoto({
+    required String channelId,
+    required File photo,
+  }) async {
+    final result = await MediaStorageService().uploadImageFile(
+      photo,
+      folder: 'channels/$channelId',
+      fileName: 'profile_${DateTime.now().millisecondsSinceEpoch}.jpg',
+      maxBytes: MediaSizeLimits.avatarMaxImageBytes,
+    );
+    await _firestore
+        .collection(AppConstants.channelsCollection)
+        .doc(channelId)
+        .update({
+      'photoUrl': result.url,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+    return result.url;
+  }
+
+  Stream<Set<String>> streamSubscribedChannelIds(String uid) {
+    if (uid.isEmpty) return Stream.value(<String>{});
+    return _firestore
+        .collection(AppConstants.channelsCollection)
+        .where('subscriberUids', arrayContains: uid)
+        .snapshots()
+        .map((snap) => snap.docs.map((d) => d.id).toSet());
+  }
+
   /// Deletes the channel with its posts and memberships (owner only).
   Future<void> deleteChannel(String channelId) =>
       management.deleteChannel(channelId);

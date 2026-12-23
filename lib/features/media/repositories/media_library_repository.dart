@@ -5,6 +5,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:postgram/core/services/storage/cloudinary_admin_client.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
 import 'package:postgram/core/services/storage/media_storage_service.dart';
 
 enum MediaUploadStatus { uploading, complete, failed }
@@ -195,6 +196,7 @@ class MediaUploadItem extends ChangeNotifier {
           folder: 'user_media/$ownerUid',
           fileName: fileName,
           contentType: contentType,
+          maxBytes: MediaSizeLimits.postMaxVideoBytes,
           onProgress: onProgress,
         );
       } else if (contentType.startsWith('audio/')) {
@@ -203,6 +205,7 @@ class MediaUploadItem extends ChangeNotifier {
           folder: 'user_media/$ownerUid',
           fileName: fileName,
           contentType: contentType,
+          maxBytes: MediaSizeLimits.libraryMaxAudioBytes,
           onProgress: onProgress,
         );
       } else {
@@ -211,6 +214,7 @@ class MediaUploadItem extends ChangeNotifier {
           folder: 'user_media/$ownerUid',
           fileName: fileName,
           contentType: contentType,
+          maxBytes: MediaSizeLimits.postMaxImageBytes,
           onProgress: onProgress,
         );
       }

@@ -143,7 +143,7 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
     context.pop();
   }
 
-  void _accept(UserProfile? caller) {
+  Future<void> _accept(UserProfile? caller) async {
     if (_busy || _finished) return;
     CallRingtoneService.instance.stop();
     final name = caller?.displayName ?? widget.callerUid;
@@ -157,6 +157,27 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
         .doc('session')
         .set({'status': 'accepted'}, SetOptions(merge: true))
         .catchError((_) {});
+    try {
+      final callSnap = await FirebaseFirestore.instance
+          .collection('calls')
+          .doc(widget.callId)
+          .get();
+      final callData = callSnap.data();
+      final isGroup = callData?['isGroupCall'] == true;
+      final roomId = callData?['roomId']?.toString() ?? '';
+      if (isGroup && roomId.isNotEmpty && mounted) {
+        context.pushReplacement(
+          '/calls/group',
+          extra: {
+            'roomId': roomId,
+            'name': callData?['groupName']?.toString() ?? 'Group call',
+            'video': widget.isVideo,
+          },
+        );
+        return;
+      }
+    } catch (_) {}
+    if (!mounted) return;
     context.pushReplacement(
       '/call/${Uri.encodeComponent(widget.callId)}',
       extra: {

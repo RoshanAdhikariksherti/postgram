@@ -7,6 +7,9 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:postgram/features/messaging/providers/voice_blob_reader.dart'
+    if (dart.library.js_interop) 'package:postgram/features/messaging/providers/voice_blob_reader_web.dart'
+    as voice_reader;
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart'
     show ImagePicker, ImageSource, XFile;
@@ -14,6 +17,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:postgram/core/services/permissions/app_permissions_service.dart';
 import 'package:postgram/core/services/storage/media_compression_service.dart';
 import 'package:postgram/core/services/storage/media_storage_service.dart';
+import 'package:postgram/core/widgets/media_size_guard.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 import 'package:postgram/core/widgets/avatar_widget.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
@@ -57,6 +61,7 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
   String? _activeAudioMessageId;
   String? _replyToMessageId;
   String? _replyToText;
+  MessageModel? _editingMessage;
   bool _isRecording = false;
   bool _isSending = false;
   bool _hasMessageText = false;
@@ -67,6 +72,24 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
   final MediaCompressionService _compressionService =
       const MediaCompressionService();
   final List<_PendingMediaMessage> _pendingMediaMessages = [];
+
+  // Advanced messaging state (typing / read receipts / pin / search).
+  final Map<String, String> _pinnedMessages = {};
+  final Set<String> _pendingPinIds = {};
+  final TextEditingController _searchController = TextEditingController();
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>?
+  _typingSubscription;
+  Timer? _typingDebounce;
+  Timer? _typingClear;
+  bool _otherTyping = false;
+  bool _searchActive = false;
+  String _searchQuery = '';
+
+  // The actual other participant. Seeded from navigation extra (targetUid) and,
+  // when missing (deep-link / notification tap), resolved from the conversation
+  // document. Used consistently for the header, typing, read receipts and
+  // markMessagesRead so none of them silently no-op on direct entry.
+  String _peerUid = '';
 
   @override
   void initState() {
@@ -83,6 +106,8 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
           : widget.targetUid.isNotEmpty
           ? _chatRepository.getConversationId(user.uid, widget.targetUid)
           : '';
+      // Seed the peer from navigation extra; when absent it is resolved below.
+      _peerUid = widget.targetUid;
       if (conversationId.isNotEmpty) {
         _settingsSubscription = _disappearingMessageService
             .streamConversationSettings(conversationId)
@@ -95,7 +120,60 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
                 );
               }
             });
+        _typingSubscription = _chatRepository
+            .streamConversation(conversationId)
+            .listen((snap) {
+              if (_peerUid.isEmpty) return;
+              final typing = (snap.data()?['typing'] as Map?) ?? const {};
+              final raw = typing[_peerUid];
+              DateTime? at;
+              if (raw is Timestamp) {
+                at = raw.toDate();
+              } else if (raw is String) {
+                at = DateTime.tryParse(raw);
+              }
+              final isTyping =
+                  at != null && DateTime.now().difference(at).inSeconds < 6;
+              if (mounted && isTyping != _otherTyping) {
+                setState(() => _otherTyping = isTyping);
+              }
+            });
+        if (_peerUid.isNotEmpty) {
+          unawaited(
+            _chatRepository.markMessagesRead(
+              conversationId: conversationId,
+              otherUid: _peerUid,
+              uid: user.uid,
+            ),
+          );
+        } else {
+          // Deep-link / notification entry without extra: resolve the real peer
+          // from the conversation doc, then mark read + light up the header.
+          unawaited(_initDeepLinkPeer(conversationId, user.uid));
+        }
       }
+    }
+  }
+
+  /// Resolves the other participant for conversations opened without a known
+  /// targetUid (deep links, notification taps). Never treats the authenticated
+  /// user as the recipient, and degrades gracefully for group/invalid/deleted
+  /// conversations by leaving [_peerUid] empty (header falls back to "Chat").
+  Future<void> _initDeepLinkPeer(String conversationId, String myUid) async {
+    try {
+      final resolved = await _resolveRecipientUid(conversationId);
+      if (!mounted) return;
+      if (resolved.isEmpty || resolved == myUid) return;
+      setState(() => _peerUid = resolved);
+      unawaited(
+        _chatRepository.markMessagesRead(
+          conversationId: conversationId,
+          otherUid: resolved,
+          uid: myUid,
+        ),
+      );
+    } catch (_) {
+      // Not a resolvable single-peer direct conversation — keep the fallback UI.
     }
   }
 
@@ -108,6 +186,10 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
     _focusNode.dispose();
     unawaited(_settingsSubscription?.cancel());
     unawaited(_audioPlayer.dispose());
+    _typingDebounce?.cancel();
+    _typingClear?.cancel();
+    unawaited(_typingSubscription?.cancel());
+    _searchController.dispose();
     super.dispose();
   }
 
@@ -137,8 +219,52 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
 
   void _onMessageChanged() {
     final hasText = _messageController.text.trim().isNotEmpty;
-    if (hasText == _hasMessageText) return;
-    setState(() => _hasMessageText = hasText);
+    if (hasText != _hasMessageText) {
+      setState(() => _hasMessageText = hasText);
+    }
+    _emitTyping(hasText);
+  }
+
+  void _emitTyping(bool hasText) {
+    if (widget.conversationId.isEmpty) return;
+    final user = ref.read(authRepositoryProvider).currentUser;
+    if (user == null) return;
+    _typingDebounce?.cancel();
+    if (!hasText) return;
+    _typingDebounce = Timer(const Duration(milliseconds: 900), () {
+      unawaited(
+        _chatRepository.setTyping(
+          conversationId: widget.conversationId,
+          uid: user.uid,
+          typing: true,
+        ),
+      );
+      _typingClear?.cancel();
+      _typingClear = Timer(const Duration(seconds: 5), () {
+        unawaited(
+          _chatRepository.setTyping(
+            conversationId: widget.conversationId,
+            uid: user.uid,
+            typing: false,
+          ),
+        );
+      });
+    });
+  }
+
+  void _clearTyping() {
+    _typingDebounce?.cancel();
+    _typingClear?.cancel();
+    if (widget.conversationId.isEmpty) return;
+    final user = ref.read(authRepositoryProvider).currentUser;
+    if (user == null) return;
+    unawaited(
+      _chatRepository.setTyping(
+        conversationId: widget.conversationId,
+        uid: user.uid,
+        typing: false,
+      ),
+    );
   }
 
   void _onFocusChanged() {
@@ -191,6 +317,21 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
 
     setState(() => _isSending = true);
     try {
+      final editing = _editingMessage;
+      if (editing != null) {
+        await _chatRepository.editMessage(
+          conversationId: editing.conversationId,
+          messageId: editing.id,
+          newContent: content,
+          senderUid: editing.senderUid,
+          currentUid: currentUser.uid,
+        );
+        if (!mounted) return;
+        _messageController.clear();
+        setState(() => _editingMessage = null);
+        return;
+      }
+
       final recipientUid = await _resolveRecipientUid(convId);
       final message = MessageModel(
         id: '',
@@ -217,6 +358,7 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
       );
       if (!mounted) return;
       _messageController.clear();
+      _clearTyping();
       setState(() {
         _replyToMessageId = null;
         _replyToText = null;
@@ -249,12 +391,12 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
     DisappearingMessageTimer timer,
   ) async {
     final user = ref.read(authRepositoryProvider).currentUser;
-    if (user == null || widget.targetUid.isEmpty || _isSavingExpiry) return;
+    if (user == null || _peerUid.isEmpty || _isSavingExpiry) return;
     setState(() => _isSavingExpiry = true);
     try {
       final conversationId = await _chatRepository.ensureDirectConversation(
         firstUid: user.uid,
-        secondUid: widget.targetUid,
+        secondUid: _peerUid,
       );
       if (timer == DisappearingMessageTimer.off) {
         await _disappearingMessageService.disableDisappearingMessages(
@@ -281,36 +423,38 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
       context: context,
       showDragHandle: true,
       builder: (sheetContext) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              title: const Text('Disappearing messages'),
-              subtitle: const Text(
-                'New messages expire after the selected time. Voice notes expire within 24 hours.',
-              ),
-              trailing: _isSavingExpiry
-                  ? const SizedBox.square(
-                      dimension: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : null,
-            ),
-            for (final timer in DisappearingMessageTimer.values)
-              if (timer != DisappearingMessageTimer.custom)
-                ListTile(
-                  leading: Icon(
-                    timer.seconds == _disappearingSeconds
-                        ? Icons.radio_button_checked_rounded
-                        : Icons.radio_button_off_rounded,
-                  ),
-                  title: Text(timer.displayName),
-                  onTap: _isSavingExpiry
-                      ? null
-                      : () => _setDisappearingTimer(sheetContext, timer),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                title: const Text('Disappearing messages'),
+                subtitle: const Text(
+                  'New messages expire after the selected time. Voice notes expire within 24 hours.',
                 ),
-            const SizedBox(height: 8),
-          ],
+                trailing: _isSavingExpiry
+                    ? const SizedBox.square(
+                        dimension: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : null,
+              ),
+              for (final timer in DisappearingMessageTimer.values)
+                if (timer != DisappearingMessageTimer.custom)
+                  ListTile(
+                    leading: Icon(
+                      timer.seconds == _disappearingSeconds
+                          ? Icons.radio_button_checked_rounded
+                          : Icons.radio_button_off_rounded,
+                    ),
+                    title: Text(timer.displayName),
+                    onTap: _isSavingExpiry
+                        ? null
+                        : () => _setDisappearingTimer(sheetContext, timer),
+                  ),
+              const SizedBox(height: 8),
+            ],
+          ),
         ),
       ),
     );
@@ -318,7 +462,7 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
 
   Future<void> _startCall({required bool isVideo}) async {
     final user = ref.read(authRepositoryProvider).currentUser;
-    if (user == null || widget.targetUid.isEmpty) return;
+    if (user == null || _peerUid.isEmpty) return;
     final permitted = await AppPermissionsService.ensureCallPermissions(
       isVideo: isVideo,
     );
@@ -334,7 +478,7 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
       final callId = await ref
           .read(callRepositoryProvider)
           .startCall(
-            calleeUid: widget.targetUid,
+            calleeUid: _peerUid,
             calleeName: widget.targetName,
             calleePhoto: widget.targetPhotoUrl,
             type: isVideo ? CallType.video : CallType.voice,
@@ -343,7 +487,7 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
       context.push(
         '/call/${Uri.encodeComponent(callId)}',
         extra: {
-          'targetUid': widget.targetUid,
+          'targetUid': _peerUid,
           'targetName': widget.targetName,
           'targetPhotoUrl': widget.targetPhotoUrl,
           'isVideo': isVideo,
@@ -388,6 +532,19 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
       return;
     }
     if (picked == null) return;
+
+    // Reject oversized media at pick time with a friendly message BEFORE any
+    // compression or upload attempt.
+    if (rejectOversizedMedia(
+      context,
+      picked,
+      maxBytes: isVideo
+          ? MediaSizeLimits.chatMaxVideoBytes
+          : MediaSizeLimits.chatMaxImageBytes,
+      mediaLabel: isVideo ? 'video' : 'photo',
+    )) {
+      return;
+    }
 
     final convId = widget.conversationId.isNotEmpty
         ? widget.conversationId
@@ -518,6 +675,24 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
     }
     if (picked.isEmpty) return;
     final file = picked.first;
+
+    // Reject oversized documents at pick time with a friendly message BEFORE
+    // any compression or upload attempt.
+    {
+      final sizeError = MediaSizeGuard.check(
+        file.lengthSync(),
+        maxBytes: MediaSizeLimits.chatMaxDocumentBytes,
+        mediaLabel: 'file',
+      );
+      if (sizeError != null) {
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(sizeError)));
+        }
+        return;
+      }
+    }
 
     final convId = widget.conversationId.isNotEmpty
         ? widget.conversationId
@@ -682,11 +857,19 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
     setState(() => _isSending = true);
     try {
       final recipientUid = await _resolveRecipientUid(convId);
-      final audioFile = XFile(
-        audioPath,
-        mimeType: kIsWeb ? 'audio/wav' : 'audio/mp4',
-      );
-      final bytes = await audioFile.readAsBytes();
+      // On web the record plugin returns a blob: URL from stop(); XFile cannot
+      // read those, so fetch the bytes over HTTP instead.
+      final Uint8List bytes;
+      if (kIsWeb || audioPath.startsWith('blob:')) {
+        try {
+          bytes = await voice_reader.readRecordingBytes(audioPath);
+        } catch (e) {
+          debugPrint('Failed to read recorded blob ($audioPath): $e');
+          throw StateError('Could not read the recorded audio: $e');
+        }
+      } else {
+        bytes = await XFile(audioPath).readAsBytes();
+      }
       if (bytes.isEmpty) {
         throw StateError('The voice recording is empty.');
       }
@@ -720,8 +903,11 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
         ),
       );
       if (mounted) _scrollToBottom();
-    } catch (_) {
-      _showSendError('Voice message could not be sent. Please try again.');
+    } catch (error) {
+      debugPrint('Failed to send voice message: $error');
+      _showSendError(
+        'Voice message could not be sent ($error). Please try again.',
+      );
     } finally {
       if (mounted) setState(() => _isSending = false);
     }
@@ -745,6 +931,7 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
         await _stopRecording();
       }
     } catch (e) {
+      debugPrint('Failed to start voice recording: $e');
       if (mounted) {
         setState(() => _isRecording = false);
         ScaffoldMessenger.of(context).showSnackBar(
@@ -775,12 +962,75 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
         await _sendVoiceMessage(path, durationSeconds: durationSeconds);
       }
     } catch (e) {
+      debugPrint('Failed to stop voice recording: $e');
       if (mounted) {
         setState(() => _isRecording = false);
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Error recording voice message')),
         );
       }
+    }
+  }
+
+  String _pinPreview(MessageModel msg) {
+    final trimmed = msg.content.trim();
+    if (trimmed.isNotEmpty) return trimmed;
+    return switch (msg.type) {
+      MessageType.image => '📷 Photo',
+      MessageType.video => '🎬 Video',
+      MessageType.audio => '🎤 Voice message',
+      MessageType.document => '📎 Attachment',
+      MessageType.location => '📍 Location',
+      MessageType.text => 'Message',
+    };
+  }
+
+  bool _pinnedMapsEqual(Map<String, String> a, Map<String, String> b) {
+    if (a.length != b.length) return false;
+    for (final entry in a.entries) {
+      if (b[entry.key] != entry.value) return false;
+    }
+    return true;
+  }
+
+  void _togglePin(MessageModel msg) {
+    final willPin = !_pinnedMessages.containsKey(msg.id);
+    final preview = _pinPreview(msg);
+    setState(() {
+      if (willPin) {
+        _pinnedMessages[msg.id] = preview;
+      } else {
+        _pinnedMessages.remove(msg.id);
+      }
+    });
+    _pendingPinIds.add(msg.id);
+    unawaited(_applyPin(msg.id, willPin, preview));
+  }
+
+  Future<void> _applyPin(
+    String messageId,
+    bool willPin,
+    String preview,
+  ) async {
+    try {
+      await _chatRepository.setMessagePinned(
+        conversationId: widget.conversationId,
+        messageId: messageId,
+        isPinned: willPin,
+      );
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          if (willPin) {
+            _pinnedMessages.remove(messageId);
+          } else {
+            _pinnedMessages[messageId] = preview;
+          }
+        });
+        _showSendError('Could not update the pinned message.');
+      }
+    } finally {
+      _pendingPinIds.remove(messageId);
     }
   }
 
@@ -824,6 +1074,23 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(content: Text('Message copied to clipboard')),
                 );
+              },
+            ),
+            // Pin / Unpin
+            ListTile(
+              leading: Icon(
+                _pinnedMessages.containsKey(msg.id)
+                    ? Icons.push_pin_rounded
+                    : Icons.push_pin_outlined,
+              ),
+              title: Text(
+                _pinnedMessages.containsKey(msg.id)
+                    ? 'Unpin message'
+                    : 'Pin message',
+              ),
+              onTap: () {
+                Navigator.pop(context);
+                _togglePin(msg);
               },
             ),
             // Edit (only for own messages)
@@ -989,15 +1256,17 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
   }
 
   void _editMessage(MessageModel msg) {
-    _messageController.text = msg.isDeleted ? '' : msg.content;
-    FocusScope.of(context).requestFocus(_focusNode);
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Editing message... Press send to save'),
-        behavior: SnackBarBehavior.floating,
-      ),
+    if (msg.isDeleted) return;
+    setState(() {
+      _editingMessage = msg;
+      _replyToMessageId = null;
+      _replyToText = null;
+    });
+    _messageController.text = msg.content;
+    _messageController.selection = TextSelection.fromPosition(
+      TextPosition(offset: _messageController.text.length),
     );
+    FocusScope.of(context).requestFocus(_focusNode);
   }
 
   void _showReactionPicker(MessageModel msg, String uid) {
@@ -1113,9 +1382,10 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
   Widget _buildMessageBubble(MessageModel msg, bool isMe) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final currentUser = ref.watch(authRepositoryProvider).currentUser;
-    final isRead =
-        currentUser != null && msg.readByUids.contains(currentUser.uid);
+    // Read receipt for MY messages = has the recipient (resolved peer) read it.
+    // (The sender's own uid is always present in readByUids, so checking it
+    // would make every sent message render as "Read".)
+    final isRead = _peerUid.isNotEmpty && msg.readByUids.contains(_peerUid);
 
     return Align(
       alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
@@ -1551,10 +1821,11 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
           titleSpacing: 0,
           title: Row(
             children: [
-              widget.targetUid.isEmpty
+              _peerUid.isEmpty
                   ? const SizedBox.shrink()
-                  : StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-                      stream: _chatRepository.streamUser(widget.targetUid),
+                  : Expanded(
+                    child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+                      stream: _chatRepository.streamUser(_peerUid),
                       builder: (context, snap) {
                         final userData = snap.data?.data();
                         final isOnline = isUserOnline(userData);
@@ -1601,13 +1872,17 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
                                     overflow: TextOverflow.ellipsis,
                                   ),
                                   Text(
-                                    _disappearingSeconds > 0
+                                    _otherTyping
+                                        ? 'typing…'
+                                        : _disappearingSeconds > 0
                                         ? 'Messages disappear after ${DisappearingMessageTimer.fromSeconds(_disappearingSeconds).displayName}'
                                         : isOnline
                                         ? 'Online'
                                         : 'Last seen',
                                     style: theme.textTheme.bodySmall?.copyWith(
-                                      color: _disappearingSeconds > 0
+                                      color: _otherTyping
+                                          ? cs.primary
+                                          : _disappearingSeconds > 0
                                           ? cs.primary
                                           : isOnline
                                           ? context.palette.positive
@@ -1618,12 +1893,28 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
                               ),
                             ),
                           ],
-                        );
-                      },
-                    ),
+                         );
+                       },
+                     ),
+                  ),
             ],
           ),
           actions: [
+            IconButton(
+              icon: Icon(
+                _searchActive ? Icons.close_rounded : Icons.search_rounded,
+              ),
+              onPressed: () {
+                setState(() {
+                  _searchActive = !_searchActive;
+                  if (!_searchActive) {
+                    _searchController.clear();
+                    _searchQuery = '';
+                  }
+                });
+              },
+              tooltip: 'Search in conversation',
+            ),
             IconButton(
               icon: Icon(
                 _disappearingSeconds > 0
@@ -1648,6 +1939,88 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
         ),
         body: Column(
           children: [
+            // In-conversation search bar
+            if (_searchActive)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: DesignTokens.space3,
+                  vertical: DesignTokens.space2,
+                ),
+                child: TextField(
+                  controller: _searchController,
+                  autofocus: true,
+                  textInputAction: TextInputAction.search,
+                  decoration: InputDecoration(
+                    hintText: 'Search in this conversation',
+                    prefixIcon: const Icon(Icons.search_rounded),
+                    isDense: true,
+                    filled: true,
+                    fillColor: cs.surfaceContainerHighest,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(
+                        DesignTokens.radiusLg,
+                      ),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                  onChanged: (value) =>
+                      setState(() => _searchQuery = value.trim().toLowerCase()),
+                ),
+              ),
+
+            // Pinned messages bar
+            if (_pinnedMessages.isNotEmpty)
+              Container(
+                width: double.infinity,
+                color: cs.surfaceContainerHighest,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: DesignTokens.space3,
+                  vertical: DesignTokens.space1,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.push_pin_rounded,
+                          size: 16,
+                          color: cs.primary,
+                        ),
+                        const SizedBox(width: DesignTokens.space2),
+                        Text(
+                          'Pinned messages',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: cs.primary,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
+                    ),
+                    for (final entry in _pinnedMessages.entries)
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              entry.value,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            icon: const Icon(Icons.close_rounded, size: 16),
+                            tooltip: 'Unpin',
+                            onPressed: () =>
+                                setState(() => _pinnedMessages.remove(entry.key)),
+                          ),
+                        ],
+                      ),
+                  ],
+                ),
+              ),
+
             // Messages list
             Expanded(
               child: StreamBuilder<List<MessageModel>>(
@@ -1689,6 +2062,55 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
                     ...streamMessages,
                   ];
 
+                  // Reconcile pinned set from the server, protecting any
+                  // in-flight optimistic toggle from being reverted.
+                  final pinnedFromServer = <String, String>{
+                    for (final m in messages)
+                      if (m.isPinned) m.id: _pinPreview(m),
+                  };
+                  final desiredPinned = Map<String, String>.from(
+                    pinnedFromServer,
+                  );
+                  for (final id in _pendingPinIds) {
+                    if (_pinnedMessages.containsKey(id)) {
+                      desiredPinned[id] = _pinnedMessages[id]!;
+                    } else {
+                      desiredPinned.remove(id);
+                    }
+                  }
+                  if (!_pinnedMapsEqual(desiredPinned, _pinnedMessages)) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted) {
+                        setState(() {
+                          _pinnedMessages
+                            ..clear()
+                            ..addAll(desiredPinned);
+                        });
+                      }
+                    });
+                  }
+
+                  final visible = _searchQuery.isEmpty
+                      ? messages
+                      : messages
+                            .where(
+                              (m) => m.content
+                                  .toLowerCase()
+                                  .contains(_searchQuery),
+                            )
+                            .toList();
+
+                  if (_searchQuery.isNotEmpty && visible.isEmpty) {
+                    return Center(
+                      child: Text(
+                        'No messages match "${_searchController.text.trim()}"',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    );
+                  }
+
                   if (messages.isEmpty) {
                     return Center(
                       child: Column(
@@ -1727,9 +2149,9 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
                           MediaQuery.of(context).viewInsets.bottom +
                           DesignTokens.space5,
                     ),
-                    itemCount: messages.length,
+                    itemCount: visible.length,
                     itemBuilder: (context, index) {
-                      final msg = messages[index];
+                      final msg = visible[index];
                       final isMe = msg.senderUid == currentUser?.uid;
                       return GestureDetector(
                         onLongPress: () => _showMessageActions(msg, isMe),
@@ -1740,6 +2162,38 @@ class _ChatDetailScreenState extends ConsumerState<ChatDetailScreen> {
                 },
               ),
             ),
+
+            // Edit indicator
+            if (_editingMessage != null) ...[
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: DesignTokens.space3,
+                  vertical: DesignTokens.space2,
+                ),
+                color: cs.primaryContainer.withValues(alpha: 0.35),
+                child: Row(
+                  children: [
+                    Icon(Icons.edit_rounded, size: 16, color: cs.primary),
+                    const SizedBox(width: DesignTokens.space2),
+                    Expanded(
+                      child: Text(
+                        'Editing: ${_editingMessage!.content}',
+                        style: theme.textTheme.bodySmall,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close_rounded, size: 18),
+                      onPressed: () {
+                        _messageController.clear();
+                        setState(() => _editingMessage = null);
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ],
 
             // Reply indicator
             if (_replyToMessageId != null) ...[

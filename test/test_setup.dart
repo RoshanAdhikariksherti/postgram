@@ -1,14 +1,20 @@
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_core_platform_interface/test.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Initializes a Firebase app for widget tests.
 ///
-/// The app never talks to a real project: the plugins are unavailable in the
-/// test environment, so any backend call fails locally and the screens fall
-/// back to their empty or error state. Initializing the app is still needed
-/// because the screens read `FirebaseAuth.instance` while they build.
+/// The app never talks to a real project. In the plugin-less `flutter test` VM
+/// `Firebase.initializeApp` normally throws `MissingPluginException`, which
+/// leaves `Firebase.apps` empty and makes every screen that reads
+/// `FirebaseAuth.instance` during build fail with `[core/no-app]`. We install
+/// firebase_core's own test mock (which satisfies the Pigeon host API) so the
+/// default app actually registers; backend calls then fail locally and the
+/// screens fall back to their empty or error states, which is what the layout
+/// tests need.
 Future<void> initializeTestFirebase() async {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setupFirebaseCoreMocks();
   try {
     if (Firebase.apps.isEmpty) {
       await Firebase.initializeApp(

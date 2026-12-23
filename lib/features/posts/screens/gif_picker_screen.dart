@@ -237,7 +237,8 @@ class _GifPickerScreenState extends State<GifPickerScreen> {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: Column(
+          child: SingleChildScrollView(
+            child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(Icons.wifi_off_rounded, color: palette.textMuted, size: 40),
@@ -253,6 +254,7 @@ class _GifPickerScreenState extends State<GifPickerScreen> {
                 child: const Text('Try again'),
               ),
             ],
+          ),
           ),
         ),
       );

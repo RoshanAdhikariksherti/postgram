@@ -197,7 +197,8 @@ class _JoinRequestsScreenState extends ConsumerState<JoinRequestsScreen> {
             approve: approve,
             actorUid: ref.read(authRepositoryProvider).currentUser?.uid ?? '',
           );
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[Communities] extra screen operation failed: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -1673,7 +1674,8 @@ class _AddMembersScreenState extends ConsumerState<AddMembersScreen> {
       if (mounted && community != null) {
         setState(() => _loadedCommunity = community);
       }
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[Communities] extra screen operation failed: $e');
       // The write remains protected by Firestore rules if the document cannot load.
     }
   }
@@ -1718,7 +1720,8 @@ class _AddMembersScreenState extends ConsumerState<AddMembersScreen> {
             .toList();
         _searching = false;
       });
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[Communities] extra screen operation failed: $e');
       if (mounted) setState(() => _searching = false);
     }
   }
@@ -1743,7 +1746,8 @@ class _AddMembersScreenState extends ConsumerState<AddMembersScreen> {
       } else {
         context.pop(_selected.toList());
       }
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[Communities] extra screen operation failed: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -2271,7 +2275,7 @@ class _InvitePickerScreen extends ConsumerWidget {
           : StreamBuilder<List<CommunityModel>>(
               stream: ref
                   .watch(communityRepositoryProvider)
-                  .streamCommunities(),
+                  .streamMemberCommunities(uid),
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
                   return const Center(child: CircularProgressIndicator());
@@ -2424,7 +2428,7 @@ class CommunityActivityScreen extends ConsumerWidget {
                 const SizedBox(height: 18),
                 _ActivityHeading('Join requests', palette),
                 StreamBuilder<List<CommunityModel>>(
-                  stream: repo.streamCommunities(),
+                  stream: repo.streamMemberCommunities(uid),
                   builder: (context, snapshot) {
                     final manageable =
                         (snapshot.data ?? const <CommunityModel>[])

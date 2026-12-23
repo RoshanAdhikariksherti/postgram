@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
+import 'package:postgram/features/groups/screens/group_members_screens.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
@@ -11,6 +13,14 @@ import 'package:postgram/shared/models/group_model.dart';
 import 'package:postgram/shared/models/post_model.dart';
 import 'package:intl/intl.dart';
 
+/// Whether the current user already has a pending join request for [groupId].
+final _groupJoinRequestedProvider = FutureProvider.autoDispose
+    .family<bool, String>((ref, groupId) async {
+      final uid = ref.watch(authRepositoryProvider).currentUser?.uid;
+      if (uid == null) return false;
+      return ref.watch(groupRepositoryProvider).hasPendingJoinRequest(groupId, uid);
+    });
+
 class GroupDetailScreen extends ConsumerWidget {
   final String groupId;
   const GroupDetailScreen({super.key, required this.groupId});
@@ -21,6 +31,8 @@ class GroupDetailScreen extends ConsumerWidget {
     final cs = theme.colorScheme;
     final currentUser = ref.watch(authRepositoryProvider).currentUser;
     final groupStream = ref.watch(groupRepositoryProvider).streamGroup(groupId);
+    final requested =
+        ref.watch(_groupJoinRequestedProvider(groupId)).valueOrNull ?? false;
 
     return StreamBuilder<GroupModel?>(
       stream: groupStream,
@@ -78,11 +90,14 @@ class GroupDetailScreen extends ConsumerWidget {
             currentUser != null && group.adminUids.contains(currentUser.uid);
         final isOwner =
             currentUser != null && group.ownerUid == currentUser.uid;
+        // Members may post only when the group allows it (admins always can).
+        final canPost =
+            isAdmin || isOwner || ((group.permissions['sendMessages'] as bool?) ?? true);
 
         return DefaultTabController(
           length: 3,
           child: Scaffold(
-            floatingActionButton: isMember
+            floatingActionButton: (isMember && canPost)
                 ? FloatingActionButton.extended(
                     onPressed: () => showDialog(
                       context: context,
@@ -211,11 +226,32 @@ class GroupDetailScreen extends ConsumerWidget {
                                   icon: const Icon(Icons.exit_to_app_rounded),
                                   label: const Text('Leave Group'),
                                 )
-                              : FilledButton.icon(
+                              : group.isOpenJoin
+                              ? FilledButton.icon(
                                   onPressed: () =>
                                       _joinGroup(context, ref, group),
                                   icon: const Icon(Icons.group_add_rounded),
                                   label: const Text('Join Group'),
+                                )
+                              : group.allowsJoinRequest
+                              ? (requested
+                                    ? OutlinedButton.icon(
+                                        onPressed: null,
+                                        icon: const Icon(
+                                            Icons.hourglass_empty_rounded),
+                                        label: const Text('Requested'),
+                                      )
+                                    : FilledButton.icon(
+                                        onPressed: () => _requestToJoin(
+                                            context, ref, group),
+                                        icon: const Icon(
+                                            Icons.how_to_reg_rounded),
+                                        label: const Text('Request to join'),
+                                      ))
+                              : OutlinedButton.icon(
+                                  onPressed: null,
+                                  icon: const Icon(Icons.lock_outline_rounded),
+                                  label: const Text('Invite only'),
                                 ),
                         ),
                         const SizedBox(width: DesignTokens.space3),
@@ -223,8 +259,8 @@ class GroupDetailScreen extends ConsumerWidget {
                           IconButton.filledTonal(
                             icon: const Icon(Icons.person_add_rounded),
                             tooltip: 'Invite Members',
-                            onPressed: () =>
-                                context.push('/groups/${group.id}/invite'),
+                            onPressed: () => context.push(
+                                '/groups/${group.id}/invite-members'),
                           ),
                           IconButton.filledTonal(
                             icon: const Icon(Icons.photo_library_rounded),
@@ -293,6 +329,38 @@ class GroupDetailScreen extends ConsumerWidget {
       userUid: currentUser.uid,
       currentUid: currentUser.uid,
     );
+  }
+
+  void _requestToJoin(
+    BuildContext context,
+    WidgetRef ref,
+    GroupModel group,
+  ) async {
+    final currentUser = ref.read(authRepositoryProvider).currentUser;
+    if (currentUser == null) return;
+    final name = currentUser.displayName?.trim().isNotEmpty == true
+        ? currentUser.displayName!
+        : (currentUser.email?.split('@').first ?? 'Member');
+    try {
+      await ref.read(groupRepositoryProvider).requestToJoin(
+        groupId: group.id,
+        groupName: group.name,
+        requesterUid: currentUser.uid,
+        requesterName: name,
+      );
+      ref.invalidate(_groupJoinRequestedProvider(group.id));
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Request sent. An admin will review it.')),
+        );
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not send request. Please try again.')),
+        );
+      }
+    }
   }
 
   void _showLeaveDialog(BuildContext context, WidgetRef ref, GroupModel group) {
@@ -503,7 +571,10 @@ class GroupDetailScreen extends ConsumerWidget {
                   icon: const Icon(Icons.copy_rounded),
                   tooltip: 'Copy',
                   onPressed: () {
-                    // Copy to clipboard
+                    Clipboard.setData(ClipboardData(text: group.inviteLink!));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Invite link copied')),
+                    );
                   },
                 ),
               ),
@@ -558,7 +629,8 @@ class GroupDetailScreen extends ConsumerWidget {
               children: [
                 Expanded(
                   child: OutlinedButton.icon(
-                    onPressed: () => context.push('/groups/${group.id}/invite'),
+                    onPressed: () => context
+                        .push('/groups/${group.id}/invite-members'),
                     icon: const Icon(Icons.person_add_rounded, size: 18),
                     label: const Text('Invite'),
                   ),
@@ -575,52 +647,88 @@ class GroupDetailScreen extends ConsumerWidget {
               ],
             ),
           ),
+          if (group.allowsJoinRequest) ...[
+            const SizedBox(height: DesignTokens.space2),
+            Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: DesignTokens.space4,
+              ),
+              child: SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: () =>
+                      context.push('/groups/${group.id}/join-requests'),
+                  icon: const Icon(Icons.how_to_reg_rounded, size: 18),
+                  label: const Text('Join Requests'),
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: DesignTokens.space3),
         ],
 
-        // Member list preview (first 10)
+        // Member list preview (first 10) with real user profiles
         Expanded(
-          child: StreamBuilder<List<String>>(
-            stream: ref
-                .watch(groupRepositoryProvider)
-                .streamMemberUids(group.id),
-            builder: (context, snapshot) {
-              if (snapshot.connectionState == ConnectionState.waiting) {
-                return const Center(child: CircularProgressIndicator());
-              }
-              final memberUids = snapshot.data ?? [];
-              final displayUids = memberUids.take(10).toList();
-
+          child: ref.watch(groupMembersProvider(group.id)).when(
+            loading: () => const Center(child: CircularProgressIndicator()),
+            error: (_, __) => Center(
+              child: TextButton(
+                onPressed: () => ref.invalidate(groupMembersProvider(group.id)),
+                child: const Text('Could not load members. Tap to retry.'),
+              ),
+            ),
+            data: (members) {
+              final displayMembers = members.take(10).toList();
               return ListView.builder(
                 padding: const EdgeInsets.symmetric(
                   horizontal: DesignTokens.space4,
                 ),
-                itemCount: displayUids.length + 1,
+                itemCount: displayMembers.length + 1,
                 itemBuilder: (context, index) {
-                  if (index == displayUids.length) {
+                  if (index == displayMembers.length) {
                     return Padding(
                       padding: const EdgeInsets.all(DesignTokens.space3),
                       child: Center(
                         child: TextButton(
                           onPressed: () =>
                               context.push('/groups/${group.id}/members'),
-                          child: Text('View all ${memberUids.length} members'),
+                          child: Text('View all ${members.length} members'),
                         ),
                       ),
                     );
                   }
 
-                  final uid = displayUids[index];
-                  final isAdminUser = group.adminUids.contains(uid);
-                  final isOwner = uid == group.ownerUid;
+                  final m = displayMembers[index];
+                  final isOwner = m.role == GroupMemberRole.owner;
+                  final isAdminUser = m.role == GroupMemberRole.admin;
+                  final photoUrl = m.profile?.photoUrl;
+                  final username = m.profile?.username ?? '';
 
                   return ListTile(
+                    onTap: () => context.push('/profile/${m.uid}'),
                     leading: CircleAvatar(
                       backgroundColor: cs.primary.withValues(alpha: 0.1),
-                      child: Icon(Icons.person_rounded, color: cs.primary),
+                      backgroundImage: (photoUrl != null && photoUrl.isNotEmpty)
+                          ? NetworkImage(photoUrl)
+                          : null,
+                      child: (photoUrl == null || photoUrl.isEmpty)
+                          ? Text(
+                              m.name.isNotEmpty ? m.name[0].toUpperCase() : '?',
+                              style: TextStyle(
+                                color: cs.primary,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            )
+                          : null,
                     ),
-                    title: Text('Member ${index + 1}'),
-                    subtitle: Text(uid),
+                    title: Text(
+                      m.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: username.isNotEmpty
+                        ? Text('@$username', maxLines: 1, overflow: TextOverflow.ellipsis)
+                        : null,
                     trailing: isOwner
                         ? Chip(
                             label: const Text('Owner'),
@@ -842,17 +950,26 @@ class _GroupComposerDialogState extends ConsumerState<_GroupComposerDialog> {
     final user = ref.read(authRepositoryProvider).currentUser;
     if (user == null) return;
     setState(() => _posting = true);
-    await ref
-        .read(postRepositoryProvider)
-        .createPost(
-          authorUid: user.uid,
-          authorUsername: user.email?.split('@').first ?? 'member',
-          authorDisplayName: user.displayName ?? 'Member',
-          authorPhotoUrl: user.photoURL,
-          content: text,
-          groupId: widget.groupId,
+    try {
+      await ref
+          .read(postRepositoryProvider)
+          .createPost(
+            authorUid: user.uid,
+            authorUsername: user.email?.split('@').first ?? 'member',
+            authorDisplayName: user.displayName ?? 'Member',
+            authorPhotoUrl: user.photoURL,
+            content: text,
+            groupId: widget.groupId,
+          );
+      if (mounted) Navigator.pop(context);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _posting = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not publish post. Please try again.')),
         );
-    if (mounted) Navigator.pop(context);
+      }
+    }
   }
 
   @override

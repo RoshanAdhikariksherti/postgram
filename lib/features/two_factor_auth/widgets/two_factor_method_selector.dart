@@ -98,13 +98,6 @@ class _TwoFactorMethodSelectorState extends State<TwoFactorMethodSelector> {
       ),
     );
   }
-
-  void _selectMethod(TwoFactorMethod method) {
-    setState(() {
-      _selectedMethod = method;
-    });
-    widget.onMethodSelected(method);
-  }
 }
 
 /// Method comparison table

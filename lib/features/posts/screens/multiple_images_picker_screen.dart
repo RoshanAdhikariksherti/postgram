@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
+import 'package:postgram/core/widgets/media_size_guard.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
@@ -29,6 +31,17 @@ class _MultipleImagesPickerScreenState
     try {
       final files = await _picker.pickMultiImage();
       if (files.isNotEmpty) {
+        if (!mounted) return;
+        for (final file in files) {
+          if (rejectOversizedMedia(
+            context,
+            file,
+            maxBytes: MediaSizeLimits.postMaxImageBytes,
+            mediaLabel: 'photo',
+          )) {
+            return;
+          }
+        }
         setState(() {
           _selected
             ..clear()
@@ -50,7 +63,15 @@ class _MultipleImagesPickerScreenState
   Future<void> _pickFromCamera() async {
     try {
       final file = await _picker.pickImage(source: ImageSource.camera);
-      if (file != null) {
+      if (file != null && mounted) {
+        if (rejectOversizedMedia(
+          context,
+          file,
+          maxBytes: MediaSizeLimits.postMaxImageBytes,
+          mediaLabel: 'photo',
+        )) {
+          return;
+        }
         setState(() {
           _selected.add(file);
           _currentPreviewIndex = _selected.length - 1;
@@ -201,10 +222,7 @@ class _MultipleImagesPickerScreenState
                       if (_selected.isEmpty) {
                         _pickFromGallery();
                       } else {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                              content: Text('Crop tool opens in the editor.')),
-                        );
+                        context.push('/editor/photo', extra: _selected.first.path);
                       }
                     },
                   ),

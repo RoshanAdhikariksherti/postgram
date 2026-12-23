@@ -3,7 +3,6 @@ import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:postgram/core/design_system/components/postgram_nav_bar.dart';
 import 'package:postgram/core/services/permissions/app_permissions_service.dart';
 import 'package:postgram/features/calls/models/call_model.dart';
 import 'package:postgram/features/calls/repositories/call_repository.dart';
@@ -99,7 +98,6 @@ class CallsHubScreen extends ConsumerWidget {
           ),
         ),
       ),
-      bottomNavigationBar: const PostgramNavHost(activeIndex: 3),
     );
   }
 

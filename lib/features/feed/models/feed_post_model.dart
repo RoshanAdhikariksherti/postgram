@@ -33,19 +33,29 @@ class FeedPost {
   final int? videoPlaybackPosition;
   final List<String>? hashtags;
   final String? pollId;
+  /// Snapshotted poll expiry; a poll post whose poll has ended is hidden from
+  /// the feed. Null for legacy docs — resolved live by the feed repository.
+  final DateTime? pollEndsAt;
   final DateTime createdAt;
   final DateTime updatedAt;
   final int likeCount;
+  final int loveCount;
   final int commentCount;
   final int shareCount;
   final int saveCount;
   final bool isLiked;
+  final bool isLoved;
   final bool isSaved;
   final bool isReposted;
   final List<String> likedByUids;
+  final List<String> lovedByUids;
   final bool isPublic;
   final String? location;
   final bool isVerified;
+
+  /// True when this feed item is a Reel injected into the For You feed. The
+  /// home card routes a reel tap to the reel viewer instead of the post detail.
+  final bool isReel;
 
   FeedPost({
     required this.id,
@@ -68,19 +78,24 @@ class FeedPost {
     this.videoPlaybackPosition,
     this.hashtags,
     this.pollId,
+    this.pollEndsAt,
     required this.createdAt,
     required this.updatedAt,
     this.likeCount = 0,
+    this.loveCount = 0,
     this.commentCount = 0,
     this.shareCount = 0,
     this.saveCount = 0,
     this.isLiked = false,
+    this.isLoved = false,
     this.isSaved = false,
     this.isReposted = false,
     this.likedByUids = const [],
+    this.lovedByUids = const [],
     this.isPublic = true,
     this.location,
     this.isVerified = false,
+    this.isReel = false,
   });
 
   /// Create from Post model
@@ -142,6 +157,7 @@ class FeedPost {
       videoUrl: post.videoUrl,
       hashtags: post.hashtags,
       pollId: post.pollId,
+      pollEndsAt: post.pollEndsAt,
       createdAt: post.createdAt,
       updatedAt: post.createdAt,
       likeCount: post.likesCount,
@@ -224,19 +240,25 @@ class FeedPost {
       ),
       hashtags: _stringList(data['hashtags']),
       pollId: _optionalString(data['pollId']),
+      pollEndsAt: _parseDate(data['pollEndsAt']),
       createdAt: createdAt,
       updatedAt: _parseDate(data['updatedAt']) ?? createdAt,
       likeCount: _intValue(data['likesCount'] ?? data['likeCount']),
+      loveCount: _intValue(
+        data['lovesCount'] ?? data['loveCount'],
+      ),
       commentCount: _intValue(data['commentsCount'] ?? data['commentCount']),
       shareCount: _intValue(data['repostsCount'] ?? data['shareCount']),
       saveCount: _intValue(data['saveCount']),
       isLiked: _boolValue(data['isLiked'], fallback: false),
+      isLoved: _boolValue(data['isLoved'], fallback: false),
       isSaved: _boolValue(data['isSaved'], fallback: false),
       isReposted: _boolValue(data['isReposted'], fallback: false),
       likedByUids:
           _stringList(data['likedByUids']) ??
           _stringList(data['likedBy']) ??
           [],
+      lovedByUids: _stringList(data['lovedByUids']) ?? [],
       isPublic: audience != null
           ? audience != 'private'
           : _boolValue(data['isPublic'], fallback: true),
@@ -302,19 +324,23 @@ class FeedPost {
     int? videoPlaybackPosition,
     List<String>? hashtags,
     String? pollId,
+    DateTime? pollEndsAt,
     DateTime? createdAt,
     DateTime? updatedAt,
     int? likeCount,
+    int? loveCount,
     int? commentCount,
     int? shareCount,
     int? saveCount,
     bool? isLiked,
+    bool? isLoved,
     bool? isSaved,
     bool? isReposted,
     List<String>? likedByUids,
     bool? isPublic,
     String? location,
     bool? isVerified,
+    bool? isReel,
   }) {
     return FeedPost(
       id: id ?? this.id,
@@ -339,19 +365,23 @@ class FeedPost {
           videoPlaybackPosition ?? this.videoPlaybackPosition,
       hashtags: hashtags ?? this.hashtags,
       pollId: pollId ?? this.pollId,
+      pollEndsAt: pollEndsAt ?? this.pollEndsAt,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       likeCount: likeCount ?? this.likeCount,
+      loveCount: loveCount ?? this.loveCount,
       commentCount: commentCount ?? this.commentCount,
       shareCount: shareCount ?? this.shareCount,
       saveCount: saveCount ?? this.saveCount,
       isLiked: isLiked ?? this.isLiked,
+      isLoved: isLoved ?? this.isLoved,
       isSaved: isSaved ?? this.isSaved,
       isReposted: isReposted ?? this.isReposted,
       likedByUids: likedByUids ?? this.likedByUids,
       isPublic: isPublic ?? this.isPublic,
       location: location ?? this.location,
       isVerified: isVerified ?? this.isVerified,
+      isReel: isReel ?? this.isReel,
     );
   }
 

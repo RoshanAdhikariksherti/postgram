@@ -415,6 +415,25 @@ class CommunityRepository {
         );
   }
 
+  /// Every community [uid] belongs to — public **and** private. Owner, built-in
+  /// moderators and custom-role members are all stored in `memberUids` (the
+  /// owner is added at creation; moderators are promoted from members), so a
+  /// single `arrayContains` on `memberUids` covers them. Used by the Activity
+  /// and Invite screens so private-community role holders get entry points too.
+  /// Single-field array-contains → auto-indexed, no composite index required.
+  Stream<List<CommunityModel>> streamMemberCommunities(String uid) {
+    if (uid.isEmpty) return Stream.value(const <CommunityModel>[]);
+    return _firestore
+        .collection(AppConstants.communitiesCollection)
+        .where('memberUids', arrayContains: uid)
+        .snapshots()
+        .map(
+          (snap) => snap.docs
+              .map((doc) => CommunityModel.fromMap(doc.data(), doc.id))
+              .toList(),
+        );
+  }
+
   Stream<CommunityModel?> streamCommunity(String communityId) => _firestore
       .collection(AppConstants.communitiesCollection)
       .doc(communityId)

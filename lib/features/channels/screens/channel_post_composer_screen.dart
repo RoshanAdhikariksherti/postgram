@@ -1,4 +1,8 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
+import 'package:postgram/core/widgets/media_size_guard.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -19,7 +23,23 @@ class ChannelPostComposerScreen extends ConsumerStatefulWidget {
 class _ChannelPostComposerScreenState
     extends ConsumerState<ChannelPostComposerScreen> {
   final _caption = TextEditingController();
+  File? _mediaFile;
   bool _publishing = false;
+
+  Future<void> _pickMedia() async {
+    final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
+    if (picked != null && mounted) {
+      if (rejectOversizedMedia(
+        context,
+        picked,
+        maxBytes: MediaSizeLimits.postMaxImageBytes,
+        mediaLabel: 'photo',
+      )) {
+        return;
+      }
+      setState(() => _mediaFile = File(picked.path));
+    }
+  }
 
   @override
   void dispose() {
@@ -34,7 +54,7 @@ class _ChannelPostComposerScreenState
     if (channelId == null ||
         channelId.isEmpty ||
         uid == null ||
-        text.isEmpty ||
+        (text.isEmpty && _mediaFile == null) ||
         _publishing) {
       return;
     }
@@ -44,6 +64,7 @@ class _ChannelPostComposerScreenState
             channelId: channelId,
             content: text,
             adminUid: uid,
+            mediaFile: _mediaFile,
           );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -153,6 +174,38 @@ class _ChannelPostComposerScreenState
                         ),
                       ),
                     ),
+                    const SizedBox(height: 12),
+                    if (_mediaFile != null) ...[
+                      Stack(
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(14),
+                            child: Image.file(
+                              _mediaFile!,
+                              height: 180,
+                              width: double.infinity,
+                              fit: BoxFit.cover,
+                            ),
+                          ),
+                          Positioned(
+                            top: 8,
+                            right: 8,
+                            child: IconButton.filled(
+                              onPressed: _publishing
+                                  ? null
+                                  : () => setState(() => _mediaFile = null),
+                              icon: const Icon(Icons.close, size: 18),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    OutlinedButton.icon(
+                      onPressed: _publishing ? null : _pickMedia,
+                      icon: const Icon(Icons.photo_library_outlined),
+                      label: Text(_mediaFile == null ? 'Attach Photo' : 'Change Photo'),
+                    ),
                     const SizedBox(height: 16),
                     SizedBox(
                       height: 48,
@@ -163,7 +216,8 @@ class _ChannelPostComposerScreenState
                           disabledBackgroundColor: p.subtle,
                           disabledForegroundColor: p.textDisabled,
                         ),
-                        onPressed: _publishing || _caption.text.trim().isEmpty
+                        onPressed: _publishing ||
+                                (_caption.text.trim().isEmpty && _mediaFile == null)
                             ? null
                             : _publish,
                         icon: const Icon(Icons.send),

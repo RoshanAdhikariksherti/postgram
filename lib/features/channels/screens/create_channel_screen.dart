@@ -5,6 +5,8 @@ import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
+import 'package:postgram/core/widgets/media_size_guard.dart';
 import 'package:postgram/core/widgets/custom_button.dart';
 import 'package:postgram/core/widgets/custom_text_field.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
@@ -38,7 +40,15 @@ class _CreateChannelScreenState extends ConsumerState<CreateChannelScreen> {
 
   Future<void> _pickPhoto() async {
     final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
-    if (picked != null) {
+    if (picked != null && mounted) {
+      if (rejectOversizedMedia(
+        context,
+        picked,
+        maxBytes: MediaSizeLimits.avatarMaxImageBytes,
+        mediaLabel: 'channel photo',
+      )) {
+        return;
+      }
       setState(() => _channelPhoto = File(picked.path));
     }
   }

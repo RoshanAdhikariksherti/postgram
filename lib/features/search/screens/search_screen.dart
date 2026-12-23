@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:postgram/shared/models/post_model.dart';
-import 'package:postgram/core/design_system/components/postgram_nav_bar.dart';
 
 import '../models/search_models.dart';
 import '../providers/search_provider.dart';
@@ -181,7 +180,6 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           ),
         ],
       ),
-      bottomNavigationBar: const PostgramNavHost(activeIndex: 1),
     );
   }
 

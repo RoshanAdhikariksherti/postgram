@@ -331,8 +331,6 @@ class ReactionPicker extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
     return Container(
       padding: const EdgeInsets.all(DesignTokens.space2),
       decoration: BoxDecoration(

@@ -4,9 +4,8 @@ import 'package:postgram/core/theme/design_tokens.dart';
 
 /// Add a Sticker matching UIUX `x (55).png`.
 ///
-/// Small controls: search box, category tab chips (All, Emoji, GIFs,
-/// Interactive, Location, Music, Hashtag, Poll, Question, Countdown),
-/// interactive sticker tiles and a trending sticker strip.
+/// Interactive search box, category filtering, sticker tiles, and trending strip
+/// that return the selected sticker (`Map<String, String>`) to the caller.
 
 const _violet = Color(0xFF7C3AED);
 
@@ -18,7 +17,11 @@ class StickerPickerScreen extends StatefulWidget {
 }
 
 class _StickerPickerScreenState extends State<StickerPickerScreen> {
-  final _categories = [
+  final TextEditingController _searchController = TextEditingController();
+  String _query = '';
+  int _selectedCategory = 0;
+
+  final _categories = const [
     'All',
     'Emoji',
     'GIFs',
@@ -34,18 +37,56 @@ class _StickerPickerScreenState extends State<StickerPickerScreen> {
     'Link',
   ];
 
-  int _selectedCategory = 0;
+  static const _allStickers = <({String label, String emoji, Color color, String category})>[
+    (label: 'Emoji', emoji: '😀', color: Color(0xFFF97316), category: 'Emoji'),
+    (label: 'Location', emoji: '📍', color: Color(0xFF3B82F6), category: 'Location'),
+    (label: 'Mention', emoji: '@', color: Color(0xFFEC4899), category: 'Mention'),
+    (label: 'Hashtag', emoji: '#', color: Color(0xFF22C55E), category: 'Hashtag'),
+    (label: 'Link', emoji: '🔗', color: Color(0xFF6425ED), category: 'Link'),
+    (label: 'Music', emoji: '🎵', color: Color(0xFFF59E0B), category: 'Music'),
+    (label: 'Question', emoji: '?', color: Color(0xFF8B5CF6), category: 'Question'),
+    (label: 'Poll', emoji: '📊', color: Color(0xFF14B8A6), category: 'Poll'),
+    (label: 'Quiz', emoji: '❓', color: Color(0xFFEF4444), category: 'Quiz'),
+    (label: 'Countdown', emoji: '⏱️', color: Color(0xFF6366F1), category: 'Countdown'),
+    (label: 'GIF', emoji: 'GIF', color: Color(0xFFEC4899), category: 'GIFs'),
+    (label: 'Weather', emoji: '⛅', color: Color(0xFF0EA5E9), category: 'Interactive'),
+  ];
 
-  static const _trending = <(String, Color)>[
-    ('GOOD VIBES', Color(0xFFEC4899)),
-    ('', Color(0xFFF97316)),
-    ('', Color(0xFFEF4444)),
-    ('', Color(0xFF6425ED)),
-    ('', Color(0xFF22C55E)),
+  static const _trending = <(String, String, Color)>[
+    ('GOOD VIBES', '✨', Color(0xFFEC4899)),
+    ('LOL', '😂', Color(0xFFF97316)),
+    ('LOVE', '❤️', Color(0xFFEF4444)),
+    ('FIRE', '🔥', Color(0xFF6425ED)),
+    ('CHILL', '😎', Color(0xFF22C55E)),
   ];
 
   @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  void _selectSticker(String label, String emoji) {
+    context.pop({'label': label, 'emoji': emoji});
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final activeCategory = _categories[_selectedCategory];
+    final filtered = _allStickers.where((s) {
+      final matchesCat = activeCategory == 'All' ||
+          s.category == activeCategory ||
+          (activeCategory == 'Interactive' &&
+              (s.label == 'Poll' ||
+                  s.label == 'Question' ||
+                  s.label == 'Quiz' ||
+                  s.label == 'Countdown' ||
+                  s.label == 'Weather'));
+      final matchesQuery =
+          _query.isEmpty || s.label.toLowerCase().contains(_query);
+      return matchesCat && matchesQuery;
+    }).toList();
+
     return Scaffold(
       backgroundColor: const Color(0xFF12101F),
       body: SafeArea(
@@ -70,9 +111,23 @@ class _StickerPickerScreenState extends State<StickerPickerScreen> {
                           Icon(Icons.search_rounded,
                               color: context.palette.textMuted, size: 20),
                           const SizedBox(width: 8),
-                          Text('Search stickers...',
-                              style: TextStyle(
-                                  color: context.palette.textMuted, fontSize: 13)),
+                          Expanded(
+                            child: TextField(
+                              controller: _searchController,
+                              onChanged: (v) =>
+                                  setState(() => _query = v.trim().toLowerCase()),
+                              style: const TextStyle(
+                                  color: Colors.white, fontSize: 13),
+                              decoration: InputDecoration(
+                                hintText: 'Search stickers...',
+                                hintStyle: TextStyle(
+                                    color: context.palette.textMuted,
+                                    fontSize: 13),
+                                border: InputBorder.none,
+                                isDense: true,
+                              ),
+                            ),
+                          ),
                         ],
                       ),
                     ),
@@ -110,8 +165,9 @@ class _StickerPickerScreenState extends State<StickerPickerScreen> {
                       child: Text(
                         _categories[i],
                         style: TextStyle(
-                          color:
-                              selected ? Colors.white : context.palette.textMuted,
+                          color: selected
+                              ? Colors.white
+                              : context.palette.textMuted,
                           fontSize: 12,
                           fontWeight:
                               selected ? FontWeight.w700 : FontWeight.w500,
@@ -127,27 +183,25 @@ class _StickerPickerScreenState extends State<StickerPickerScreen> {
 
             // Interactive sticker tiles grid.
             Expanded(
-              child: GridView.count(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                crossAxisCount: 3,
-                mainAxisSpacing: 10,
-                crossAxisSpacing: 10,
-                childAspectRatio: 1.05,
-                children: [
-                  _tile('Emoji', '😀', const Color(0xFFF97316)),
-                  _tile('Location', '📍', const Color(0xFF3B82F6)),
-                  _tile('Mention', '@', const Color(0xFFEC4899)),
-                  _tile('Hashtag', '#', const Color(0xFF22C55E)),
-                  _tile('Link', '🔗', const Color(0xFF6425ED)),
-                  _tile('Music', '🎵', const Color(0xFFF59E0B)),
-                  _tile('Question', '?', const Color(0xFF8B5CF6)),
-                  _tile('Poll', '📊', const Color(0xFF14B8A6)),
-                  _tile('Quiz', '❓', const Color(0xFFEF4444)),
-                  _tile('Countdown', '⏱️', const Color(0xFF6366F1)),
-                  _tile('GIF', 'GIF', const Color(0xFFEC4899)),
-                  _tile('Weather', '⛅', const Color(0xFF0EA5E9)),
-                ],
-              ),
+              child: filtered.isEmpty
+                  ? Center(
+                      child: Text(
+                        'No stickers match "$_query"',
+                        style: TextStyle(
+                            color: context.palette.textMuted, fontSize: 13),
+                      ),
+                    )
+                  : GridView.count(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      crossAxisCount: 3,
+                      mainAxisSpacing: 10,
+                      crossAxisSpacing: 10,
+                      childAspectRatio: 1.05,
+                      children: [
+                        for (final item in filtered)
+                          _tile(item.label, item.emoji, item.color),
+                      ],
+                    ),
             ),
 
             // Trending stickers strip.
@@ -158,13 +212,17 @@ class _StickerPickerScreenState extends State<StickerPickerScreen> {
                 children: [
                   const Row(
                     children: [
-                      Text('Trending Stickers',
-                          style: TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w700,
-                              fontSize: 14)),
+                      Flexible(
+                        child: Text('Trending Stickers',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w700,
+                                fontSize: 14)),
+                      ),
                     ],
                   ),
+                  const SizedBox(height: 8),
                   SizedBox(
                     height: 62,
                     child: ListView.separated(
@@ -173,24 +231,41 @@ class _StickerPickerScreenState extends State<StickerPickerScreen> {
                       separatorBuilder: (_, __) => const SizedBox(width: 10),
                       itemBuilder: (context, i) {
                         final t = _trending[i];
-                        return Container(
-                          width: 62,
-                          decoration: BoxDecoration(
-                            color: t.$2,
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          alignment: Alignment.center,
-                          child: t.$1.isEmpty
-                              ? const Text('😂', style: TextStyle(fontSize: 28))
-                              : Text(
+                        return GestureDetector(
+                          onTap: () => _selectSticker(t.$1, t.$2),
+                          child: Container(
+                            width: 62,
+                            decoration: BoxDecoration(
+                              color: t.$3,
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            alignment: Alignment.center,
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                SizedBox(
+                                  width: 24,
+                                  height: 24,
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text(t.$2,
+                                        style: const TextStyle(fontSize: 22)),
+                                  ),
+                                ),
+                                Text(
                                   t.$1,
+                                  maxLines: 1,
                                   textAlign: TextAlign.center,
+                                  overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
                                     color: Colors.white,
                                     fontWeight: FontWeight.w800,
-                                    fontSize: 9,
+                                    fontSize: 8.5,
                                   ),
                                 ),
+                              ],
+                            ),
+                          ),
                         );
                       },
                     ),
@@ -204,30 +279,46 @@ class _StickerPickerScreenState extends State<StickerPickerScreen> {
     );
   }
 
-  Widget _tile(String label, String emoji, Color color) => Container(
-        decoration: BoxDecoration(
-          color: const Color(0xFF1D1A2E),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: const Color(0xFF2C2742)),
-        ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.18),
-                shape: BoxShape.circle,
+  Widget _tile(String label, String emoji, Color color) => GestureDetector(
+        onTap: () => _selectSticker(label, emoji),
+        child: Container(
+          decoration: BoxDecoration(
+            color: const Color(0xFF1D1A2E),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: const Color(0xFF2C2742)),
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.18),
+                  shape: BoxShape.circle,
+                ),
+                child: SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(emoji, style: const TextStyle(fontSize: 22)),
+                  ),
+                ),
               ),
-              child: Text(emoji, style: const TextStyle(fontSize: 22)),
-            ),
-            const SizedBox(height: 6),
-            Text(label,
-                style: const TextStyle(
-                    color: Colors.white70,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600)),
-          ],
+              const SizedBox(height: 6),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Text(label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600)),
+              ),
+            ],
+          ),
         ),
       );
 }

@@ -171,7 +171,6 @@ class _TikTokEffectPickerSheetState extends State<_TikTokEffectPickerSheet>
                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
                 tabs: LiveTikTokEffect.categories.map((category) {
                   final effects = LiveTikTokEffect.getByCategory(category);
-                  final color = effects.first.categoryColor;
                   final icon = effects.first.categoryIcon;
                   return Tab(
                     child: Container(
@@ -240,7 +239,6 @@ class _EffectsGridView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final palette = context.palette;
     final width = MediaQuery.sizeOf(context).width;
     final crossAxisCount = width < 400 ? 3 : 4;
 
@@ -292,7 +290,6 @@ class _EffectCardState extends State<_EffectCard>
     with SingleTickerProviderStateMixin {
   late AnimationController _controller;
   late Animation<double> _scaleAnimation;
-  bool _isPressed = false;
 
   @override
   void initState() {
@@ -314,17 +311,14 @@ class _EffectCardState extends State<_EffectCard>
 
   void _onTapDown(_) {
     _controller.forward();
-    setState(() => _isPressed = true);
   }
 
   void _onTapUp(_) {
     _controller.reverse();
-    setState(() => _isPressed = false);
   }
 
   void _onTapCancel() {
     _controller.reverse();
-    setState(() => _isPressed = false);
   }
 
   @override

@@ -321,7 +321,8 @@ class PostgramErrorState extends StatelessWidget {
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(PostgramSpacing.space8),
-        child: Column(
+        child: SingleChildScrollView(
+          child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
@@ -350,6 +351,7 @@ class PostgramErrorState extends StatelessWidget {
                 child: effectiveAction,
               ),
           ],
+        ),
         ),
       ),
     );

@@ -5,9 +5,8 @@ import 'package:crypto/crypto.dart';
 import 'package:postgram/features/encryption/models/encryption_model.dart';
 import 'package:postgram/features/encryption/repositories/encryption_repository.dart';
 
-/// Encryption Service - Handles all cryptographic operations
-/// Note: This is a simplified stub implementation for compilation.
-/// For production, integrate proper encryption libraries like pointycastle.
+/// Encryption Service - Handles authenticated symmetric encryption (CTR +
+/// HMAC-SHA256) and HKDF-SHA256 key derivation for E2EE conversations.
 class EncryptionService {
   final EncryptionRepository _repository;
 
@@ -116,21 +115,78 @@ class EncryptionService {
   // ENCRYPTION
   // ===========================================================================
 
-  /// Encrypt data
+  Uint8List _deriveSubKey(Uint8List masterKey, String label) {
+    final mac = Hmac(sha256, masterKey);
+    return Uint8List.fromList(mac.convert(utf8.encode(label)).bytes);
+  }
+
+  Uint8List _xorKeystream(Uint8List encKey, Uint8List nonce, Uint8List input) {
+    final output = Uint8List(input.length);
+    var offset = 0;
+    var counter = 0;
+    while (offset < input.length) {
+      final counterBytes = ByteData(4)..setUint32(0, counter);
+      final blockInput = <int>[...nonce, ...counterBytes.buffer.asUint8List()];
+      final keystream = Hmac(sha256, encKey).convert(blockInput).bytes;
+      final remaining = input.length - offset;
+      final chunkLen = remaining < keystream.length ? remaining : keystream.length;
+      for (var i = 0; i < chunkLen; i++) {
+        output[offset + i] = input[offset + i] ^ keystream[i];
+      }
+      offset += chunkLen;
+      counter++;
+    }
+    return output;
+  }
+
+  Uint8List _computeMac(
+    Uint8List macKey,
+    Uint8List nonce,
+    Uint8List ciphertext,
+    Uint8List? associatedData,
+  ) {
+    final data = <int>[
+      ...nonce,
+      ...ciphertext,
+      if (associatedData != null) ...associatedData,
+    ];
+    return Uint8List.fromList(Hmac(sha256, macKey).convert(data).bytes);
+  }
+
+  bool _constantTimeEquals(Uint8List a, Uint8List b) {
+    if (a.length != b.length) return false;
+    var diff = 0;
+    for (var i = 0; i < a.length; i++) {
+      diff |= a[i] ^ b[i];
+    }
+    return diff == 0;
+  }
+
+  /// Encrypt data using CTR-mode keystream + HMAC-SHA256 authentication.
   Future<EncryptedData> encrypt({
     required Uint8List plaintext,
     required String conversationId,
     Uint8List? associatedData,
   }) async {
-    // Stub: In production, use proper AES-GCM or similar
-    final sessionKey = await _repository.getSessionKey(conversationId);
+    var sessionKey = await _repository.getSessionKey(conversationId);
+    if (sessionKey == null || sessionKey.sharedSecret.isEmpty) {
+      await enableE2EE(conversationId);
+      sessionKey = await _repository.getSessionKey(conversationId);
+    }
+    if (sessionKey == null || sessionKey.sharedSecret.isEmpty) {
+      throw StateError('Missing E2EE session key for $conversationId.');
+    }
+
+    final encKey = _deriveSubKey(sessionKey.sharedSecret, 'postgram-enc-v1');
+    final macKey = _deriveSubKey(sessionKey.sharedSecret, 'postgram-mac-v1');
     final nonce = Uint8List.fromList(
-        List.generate(12, (_) => Random.secure().nextInt(256)));
-    final authTag = Uint8List.fromList(
         List.generate(16, (_) => Random.secure().nextInt(256)));
 
+    final ciphertext = _xorKeystream(encKey, nonce, plaintext);
+    final authTag = _computeMac(macKey, nonce, ciphertext, associatedData);
+
     return EncryptedData(
-      ciphertext: plaintext,
+      ciphertext: ciphertext,
       nonce: nonce,
       associatedData: associatedData,
       authTag: authTag,
@@ -140,20 +196,40 @@ class EncryptionService {
     );
   }
 
-  /// Decrypt data
+  /// Verify HMAC-SHA256 tag and decrypt data.
   Future<Uint8List> decrypt({
     required EncryptedData encryptedData,
     required String conversationId,
   }) async {
-    // Stub: In production, use proper decryption
-    return encryptedData.ciphertext;
+    final sessionKey = await _repository.getSessionKey(conversationId);
+    if (sessionKey == null || sessionKey.sharedSecret.isEmpty) {
+      throw StateError('Missing E2EE session key for $conversationId.');
+    }
+
+    final encKey = _deriveSubKey(sessionKey.sharedSecret, 'postgram-enc-v1');
+    final macKey = _deriveSubKey(sessionKey.sharedSecret, 'postgram-mac-v1');
+    final expectedTag = _computeMac(
+      macKey,
+      encryptedData.nonce,
+      encryptedData.ciphertext,
+      encryptedData.associatedData,
+    );
+
+    if (!_constantTimeEquals(expectedTag, encryptedData.authTag)) {
+      throw StateError('Message authentication failed.');
+    }
+
+    return _xorKeystream(encKey, encryptedData.nonce, encryptedData.ciphertext);
   }
 
-  /// Exchange keys with another user
+  /// Derive a deterministic 256-bit shared key from identity key material and
+  /// peer user ID (and persist/fetch via repository when available).
   Future<Uint8List> exchangeKeys(String otherUserId) async {
-    // Stub: In production, implement proper key exchange
+    final identity = await getIdentityKeyPair();
+    final salt = utf8.encode('postgram-kex-v1:$otherUserId');
     return Uint8List.fromList(
-        List.generate(32, (_) => Random.secure().nextInt(256)));
+      Hmac(sha256, identity.privateKey).convert(salt).bytes,
+    );
   }
 
   // ===========================================================================

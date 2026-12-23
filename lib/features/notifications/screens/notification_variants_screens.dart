@@ -108,12 +108,19 @@ class NotificationsListScreen extends StatelessWidget {
                 itemBuilder: (context, i) {
                   final n = items[i];
                   return InkWell(
-                    onTap: () => context.push('/notifications/details', extra: n),
+                    onTap: () {
+                      if (!n.isRead) {
+                        ref.read(notificationRepositoryProvider).markRead(n.id);
+                      }
+                      context.push('/notifications/details', extra: n);
+                    },
                     borderRadius: BorderRadius.circular(15),
                     child: Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: context.palette.card,
+                        color: n.isRead
+                            ? context.palette.card
+                            : context.palette.brandSoft.withValues(alpha: 0.35),
                         borderRadius: BorderRadius.circular(15),
                         border: Border.all(color: context.palette.border),
                       ),
@@ -196,6 +203,7 @@ class NotificationsListScreen extends StatelessWidget {
       NotificationType.call => 'called you.',
       NotificationType.repost => 'reposted your post.',
       NotificationType.liveInvite => 'invited you to a live stream.',
+      NotificationType.live => 'is live now — join the stream.',
       NotificationType.system => n.previewText ?? 'sent you a notification.',
     };
   }
@@ -209,6 +217,7 @@ class NotificationsListScreen extends StatelessWidget {
       NotificationType.call => Icons.call_rounded,
       NotificationType.repost => Icons.share_rounded,
       NotificationType.liveInvite => Icons.videocam_rounded,
+      NotificationType.live => Icons.sensors_rounded,
       NotificationType.system => Icons.notifications_rounded,
     };
   }
@@ -223,10 +232,31 @@ class NotificationsListScreen extends StatelessWidget {
 }
 
 /// Notification details. Renders a real [NotificationModel] from Firestore.
-class NotificationDetailsScreen extends StatelessWidget {
+class NotificationDetailsScreen extends ConsumerStatefulWidget {
   const NotificationDetailsScreen({super.key, required this.notification});
 
   final NotificationModel notification;
+
+  @override
+  ConsumerState<NotificationDetailsScreen> createState() =>
+      _NotificationDetailsScreenState();
+}
+
+class _NotificationDetailsScreenState
+    extends ConsumerState<NotificationDetailsScreen> {
+  NotificationModel get notification => widget.notification;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!widget.notification.isRead && widget.notification.id.isNotEmpty) {
+      Future.microtask(
+        () => ref
+            .read(notificationRepositoryProvider)
+            .markRead(widget.notification.id),
+      );
+    }
+  }
 
   String get _actionText => switch (notification.type) {
         NotificationType.like => 'liked your post',
@@ -236,6 +266,7 @@ class NotificationDetailsScreen extends StatelessWidget {
         NotificationType.call => 'called you',
         NotificationType.repost => 'reposted your post',
         NotificationType.liveInvite => 'invited you to a live stream',
+        NotificationType.live => 'is live now',
         NotificationType.system => notification.previewText ?? 'sent you a notification',
       };
 
@@ -331,6 +362,36 @@ class NotificationDetailsScreen extends StatelessWidget {
               ],
             ),
           ],
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              if (hasActor)
+                _pillButton(context, Icons.notifications_off_outlined,
+                    'Mute Sender', () async {
+                  final uid = ref.read(authRepositoryProvider).currentUser?.uid;
+                  if (uid == null || uid.isEmpty) return;
+                  await ref
+                      .read(notificationRepositoryProvider)
+                      .muteSender(uid, n.actorUid);
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Muted notifications from $name')),
+                  );
+                  context.pop();
+                }),
+              _pillButton(context, Icons.delete_outline_rounded,
+                  'Delete', () async {
+                await ref
+                    .read(notificationRepositoryProvider)
+                    .deleteNotification(n.id);
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Notification deleted')),
+                );
+                context.pop();
+              }),
+            ],
+          ),
         ],
       ),
     );

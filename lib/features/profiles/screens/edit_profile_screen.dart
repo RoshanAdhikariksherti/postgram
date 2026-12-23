@@ -1,5 +1,5 @@
+import 'dart:async';
 import 'dart:io';
-import 'package:postgram/core/design_system/postgram_spacing.dart';
 import 'package:flutter/material.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:postgram/core/services/storage/media_compression_service.dart';
@@ -13,6 +13,7 @@ import 'package:intl/intl.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 import 'package:postgram/core/widgets/custom_button.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
+import 'package:postgram/features/authentication/models/username_model.dart';
 import 'package:postgram/features/profiles/repositories/profile_repository.dart';
 import 'package:postgram/shared/models/user_profile.dart';
 import 'package:postgram/core/design_system/postgram_typography.dart';
@@ -42,6 +43,7 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
   bool _isUsernameChecking = false;
   int _bioCharCount = 0;
   UserProfile? _currentProfile;
+  Timer? _usernameCheckTimer;
 
   static const int _maxBioLength = 160;
 
@@ -54,6 +56,7 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
 
   @override
   void dispose() {
+    _usernameCheckTimer?.cancel();
     _displayNameController.dispose();
     _usernameController.dispose();
     _bioController.dispose();
@@ -122,26 +125,56 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
     }
   }
 
-  Future<void> _checkUsernameAvailability() async {
+  void _scheduleUsernameCheck() {
+    _usernameCheckTimer?.cancel();
     final username = _usernameController.text.trim();
-    if (username.isEmpty || username == _currentProfile?.username) {
+    if (username.isEmpty) {
       setState(() {
         _usernameError = null;
-        _isUsernameAvailable = true;
+        _isUsernameAvailable = false;
+        _isUsernameChecking = false;
       });
       return;
     }
-
+    // Unchanged username is always valid for the current user.
+    if (username == _currentProfile?.username) {
+      setState(() {
+        _usernameError = null;
+        _isUsernameAvailable = true;
+        _isUsernameChecking = false;
+      });
+      return;
+    }
+    final format = UsernameValidator.validateFormat(username);
+    if (!format.isValid) {
+      setState(() {
+        _usernameError = format.errorMessage;
+        _isUsernameAvailable = false;
+        _isUsernameChecking = false;
+      });
+      return;
+    }
     setState(() {
       _isUsernameChecking = true;
       _usernameError = null;
+      _isUsernameAvailable = false;
     });
+    _usernameCheckTimer = Timer(
+      const Duration(milliseconds: 450),
+      _runUsernameCheck,
+    );
+  }
 
+  Future<void> _runUsernameCheck() async {
+    final username = _usernameController.text.trim();
+    if (username.isEmpty || username == _currentProfile?.username) return;
     try {
       final isAvailable = await ref
           .read(profileRepositoryProvider)
-          .isUsernameAvailable(username);
-
+          .isUsernameAvailable(
+            username,
+            uid: _currentProfile?.uid,
+          );
       if (mounted) {
         setState(() {
           _isUsernameChecking = false;
@@ -153,6 +186,7 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
       if (mounted) {
         setState(() {
           _isUsernameChecking = false;
+          _isUsernameAvailable = false;
           _usernameError = 'Error checking availability';
         });
       }
@@ -162,6 +196,13 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
   Future<void> _handleSave() async {
     if (_isSaving) return;
 
+    final currentUser = ref.read(authRepositoryProvider).currentUser;
+    if (currentUser == null) {
+      _showError('You are signed out. Please sign in again.');
+      return;
+    }
+    final uid = currentUser.uid;
+
     final displayName = _displayNameController.text.trim();
     final username = _usernameController.text.trim();
     final bio = _bioController.text.trim();
@@ -170,119 +211,125 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
     final professionalTitle = _professionalTitleController.text.trim();
 
     if (displayName.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please enter your name'),
-          backgroundColor: Colors.red,
-        ),
-      );
+      _showError('Please enter your name');
       return;
     }
 
+    final usernameFormat = UsernameValidator.validateFormat(username);
     if (username.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please enter a username'),
-          backgroundColor: Colors.red,
-        ),
-      );
+      _showError('Please enter a username');
+      return;
+    }
+    if (!usernameFormat.isValid) {
+      setState(() {
+        _usernameError = usernameFormat.errorMessage;
+        _isUsernameAvailable = false;
+      });
+      _showError(usernameFormat.errorMessage ?? 'Please enter a valid username');
       return;
     }
 
-    if (username != _currentProfile?.username && !_isUsernameAvailable) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Username is not available'),
-          backgroundColor: Colors.red,
-        ),
-      );
+    if (bio.length > _maxBioLength) {
+      _showError('Bio must be $_maxBioLength characters or fewer');
+      return;
+    }
+
+    final originalUsername = _currentProfile?.username;
+    final usernameChanged =
+        originalUsername != null && username != originalUsername;
+    if (usernameChanged && _isUsernameChecking) {
+      _showError('Please wait while we check your username');
+      return;
+    }
+    if (usernameChanged && !_isUsernameAvailable) {
+      _showError('Username is not available');
       return;
     }
 
     setState(() => _isSaving = true);
+    final repository = ref.read(profileRepositoryProvider);
 
     try {
-      String? photoUrl = _currentProfile?.photoUrl;
-      String? coverUrl = _currentProfile?.coverUrl;
+      String? newPhotoUrl;
+      String? newCoverUrl;
 
       if (_avatarFile != null) {
-        photoUrl = await ref
-            .read(profileRepositoryProvider)
-            .uploadImage(
-              uid: _currentProfile!.uid,
-              imageFile: _avatarFile!,
-              path: 'avatars',
-            );
+        newPhotoUrl = await repository.uploadImage(
+          uid: uid,
+          imageFile: _avatarFile!,
+          path: 'avatars',
+        );
       }
-
       if (_coverFile != null) {
-        coverUrl = await ref
-            .read(profileRepositoryProvider)
-            .uploadImage(
-              uid: _currentProfile!.uid,
-              imageFile: _coverFile!,
-              path: 'covers',
-            );
+        newCoverUrl = await repository.uploadImage(
+          uid: uid,
+          imageFile: _coverFile!,
+          path: 'covers',
+        );
       }
 
-      if (username != _currentProfile!.username) {
-        final isAvailable = await ref
-            .read(profileRepositoryProvider)
-            .isUsernameAvailable(username);
+      if (usernameChanged) {
+        final isAvailable = await repository.isUsernameAvailable(
+          username,
+          uid: uid,
+        );
         if (!isAvailable) {
           throw Exception('Username @$username is already taken');
         }
-        await ref
-            .read(profileRepositoryProvider)
-            .updateUsername(
-              uid: _currentProfile!.uid,
-              oldUsername: _currentProfile!.username,
-              newUsername: username,
-            );
+        await repository.updateUsername(
+          uid: uid,
+          newUsername: username,
+        );
       }
 
-      final updated = _currentProfile!.copyWith(
-        displayName: displayName,
-        username: username,
-        bio: bio.isEmpty ? null : bio,
-        website: website.isEmpty
-            ? null
-            : website.startsWith('http')
-            ? website
-            : 'https://$website',
-        location: location.isEmpty ? null : location,
-        photoUrl: photoUrl,
-        coverUrl: coverUrl,
-      );
+      final normalizedWebsite = website.isEmpty
+          ? null
+          : (website.startsWith('http') ? website : 'https://$website');
 
-      final repository = ref.read(profileRepositoryProvider);
-      await repository.updateProfile(updated);
+      // Minimal patch: only edited fields are written. A null value clears the
+      // field; untouched fields (and counters owned by other surfaces) stay.
+      final patch = <String, Object?>{
+        'displayName': displayName,
+        // Fresh profile document (doc was missing): persist the handle too.
+        if (originalUsername == null) 'username': username,
+        'bio': bio.isEmpty ? null : bio,
+        'website': normalizedWebsite,
+        'location': location.isEmpty ? null : location,
+        if (newPhotoUrl != null) 'photoUrl': newPhotoUrl,
+        if (newCoverUrl != null) 'coverUrl': newCoverUrl,
+      };
+
+      await repository.updateProfileFields(uid, patch);
       await repository.updateProfessionalTitle(
-        uid: updated.uid,
+        uid: uid,
         professionalTitle: professionalTitle.isEmpty ? null : professionalTitle,
       );
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Profile updated successfully!'),
+            content: const Text('Profile updated successfully!'),
             backgroundColor: context.palette.positive,
           ),
         );
-        context.go('/profile/${_currentProfile!.uid}');
+        if (Navigator.of(context).canPop()) {
+          Navigator.of(context).pop();
+        } else {
+          context.go('/profile/$uid');
+        }
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to update profile: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
+      _showError('Failed to update profile: $e');
     } finally {
       if (mounted) setState(() => _isSaving = false);
     }
+  }
+
+  void _showError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), backgroundColor: Colors.red),
+    );
   }
 
   @override
@@ -318,16 +365,31 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
         ),
         centerTitle: true,
         actions: [
+          // NOTE: a full-width CustomButton here breaks layout (AppBar
+          // actions give unbounded width; CustomButton forces
+          // double.infinity), so this must stay a compact intrinsic-width
+          // button.
           Padding(
             padding: const EdgeInsets.symmetric(
               horizontal: PostgramSpacing.space2,
               vertical: PostgramSpacing.space1,
             ),
-            child: CustomButton(
-              text: 'Save',
-              height: 36,
-              isLoading: _isSaving,
-              onPressed: _handleSave,
+            child: TextButton(
+              onPressed: _isSaving ? null : _handleSave,
+              style: TextButton.styleFrom(
+                foregroundColor: context.palette.brand,
+                visualDensity: VisualDensity.compact,
+              ),
+              child: _isSaving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Text(
+                      'Save',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
             ),
           ),
         ],
@@ -658,7 +720,7 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
                   hintText: 'Enter username',
                   isDarkMode: isDarkMode,
                   textColor: textColor,
-                  onChanged: (value) => _checkUsernameAvailability(),
+                  onChanged: (value) => _scheduleUsernameCheck(),
                 ),
               ),
               const SizedBox(width: PostgramSpacing.space2),
@@ -691,7 +753,7 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
                         color: context.palette.positive,
                         size: 16,
                       ),
-                      SizedBox(width: PostgramSpacing.space1),
+                      const SizedBox(width: PostgramSpacing.space1),
                       Text(
                         'Available',
                         style: TextStyle(
@@ -733,6 +795,7 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
             prefixIcon: Icons.edit_outlined,
             hintText: 'Tell people about yourself',
             maxLines: 3,
+            maxChars: _maxBioLength,
             isDarkMode: isDarkMode,
             textColor: textColor,
           ),
@@ -845,9 +908,15 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
     bool isDarkMode = false,
     Color textColor = Colors.black,
     ValueChanged<String>? onChanged,
+    int? maxChars,
   }) {
     final borderColor = context.palette.border;
     final fillColor = context.palette.elevated;
+    final formatters = <TextInputFormatter>[
+      if (keyboardType == TextInputType.url)
+        FilteringTextInputFormatter.allow(RegExp(r'[a-zA-Z0-9@.:_/\-]')),
+      if (maxChars != null) LengthLimitingTextInputFormatter(maxChars),
+    ];
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: PostgramSpacing.space2),
@@ -876,13 +945,7 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
               minLines: 1,
               keyboardType: keyboardType,
               onChanged: onChanged,
-              inputFormatters: keyboardType == TextInputType.url
-                  ? [
-                      FilteringTextInputFormatter.allow(
-                        RegExp(r'[a-zA-Z0-9@.:_/\-]'),
-                      ),
-                    ]
-                  : null,
+              inputFormatters: formatters.isEmpty ? null : formatters,
             ),
           ),
         ],

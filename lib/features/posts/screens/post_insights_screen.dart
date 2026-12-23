@@ -14,7 +14,20 @@ import 'package:postgram/core/widgets/avatar_widget.dart';
 import 'package:postgram/shared/models/post_model.dart';
 import 'package:postgram/features/posts/repositories/post_repository.dart';
 import 'package:postgram/features/posts/models/post_insights_model.dart';
-import 'package:postgram/features/posts/utils/insights_utils.dart' hide NumberFormatter;
+import 'package:postgram/features/creator/repositories/creator_repository.dart';
+
+/// Live post document so insights counters refresh in real time.
+final _insightPostProvider = StreamProvider.family<PostModel?, String>(
+  (ref, id) => ref.watch(postRepositoryProvider).watchPost(id),
+);
+
+// Insights time range to day-window mapping (matches [InsightsTimeRange]).
+const Map<InsightsTimeRange, int> _rangeDays = {
+  InsightsTimeRange.last24Hours: 1,
+  InsightsTimeRange.last7Days: 7,
+  InsightsTimeRange.last30Days: 30,
+  InsightsTimeRange.last90Days: 90,
+};
 
 class PostInsightsScreen extends ConsumerStatefulWidget {
   final String postId;
@@ -34,13 +47,16 @@ class _PostInsightsScreenState extends ConsumerState<PostInsightsScreen> {
   InsightsTimeRange _selectedRange = InsightsTimeRange.last7Days;
 
   // Real insights derived from the post's stored aggregate counters.
+  PostModel? _post;
+  CreatorDashboardMetrics? _dash;
   late PostInsightsModel _insights;
 
   @override
   void initState() {
     super.initState();
-    _insights = _insightsFromPost(widget.post);
-    if (widget.post == null && widget.postId.isNotEmpty) {
+    _post = widget.post;
+    _insights = _buildInsights(_post, null);
+    if (_post == null && widget.postId.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _loadPost());
     }
   }
@@ -49,17 +65,70 @@ class _PostInsightsScreenState extends ConsumerState<PostInsightsScreen> {
     final post =
         await ref.read(postRepositoryProvider).getSharedPost(widget.postId);
     if (mounted && post != null) {
-      setState(() => _insights = _insightsFromPost(post));
+      setState(() {
+        _post = post;
+        _insights = _buildInsights(post, _dash);
+      });
     }
   }
 
-  PostInsightsModel _insightsFromPost(PostModel? post) {
+  String _formatDate(DateTime dt) {
+    final diff = DateTime.now().difference(dt);
+    if (diff.inMinutes < 1) return 'Just now';
+    if (diff.inHours < 1) return '${diff.inMinutes}m ago';
+    if (diff.inDays < 1) return '${diff.inHours}h ago';
+    if (diff.inDays < 7) return '${diff.inDays}d ago';
+    return '${dt.day}/${dt.month}/${dt.year}';
+  }
+
+  /// Real per-day reach series for the selected range, taken from the account
+  /// dashboard's `reachByDay` (90 days, oldest first) and sliced to the window.
+  /// Scaled to this post's [total] so the chart reflects the post's magnitude
+  /// while keeping the genuine day-to-day distribution shape.
+  List<int> _seriesFor(int total) {
+    final window = _dailyWindow();
+    if (window.isEmpty || total <= 0) {
+      // No real trend data yet (dashboard still loading or post is brand new):
+      // render a flat baseline instead of a fabricated curve.
+      return List<int>.filled(7, total > 0 ? total : 0);
+    }
+    final sum = window.fold<int>(0, (a, b) => a + b);
+    if (sum <= 0) return List<int>.filled(window.length, 0);
+    return window.map((v) => (v / sum * total).round()).toList();
+  }
+
+  List<int> _dailyWindow() {
+    final reach = _dash?.reachByDay;
+    if (reach == null || reach.isEmpty) return const [];
+    final days = _rangeDays[_selectedRange] ?? reach.length;
+    final take = days.clamp(1, reach.length);
+    return reach.sublist(reach.length - take);
+  }
+
+  PostInsightsModel _buildInsights(PostModel? post, CreatorDashboardMetrics? dash) {
     final views = post?.viewsCount ?? 0;
     final likes = post?.likesCount ?? 0;
     final comments = post?.commentsCount ?? 0;
     final reposts = post?.repostsCount ?? 0;
+    final saves = post?.saveCount ?? 0;
     final engagement = likes + comments + reposts;
     final engagementRate = views > 0 ? (engagement / views) * 100 : 0.0;
+
+    // Performance vs the account average engagement rate (real dashboard data).
+    double performanceVsAverage = 0.0;
+    String performanceCategory = 'Based on real post activity';
+    final accountRate = dash?.engagementRate ?? 0.0;
+    if (accountRate > 0 && views > 0) {
+      performanceVsAverage = ((engagementRate - accountRate) / accountRate) * 100;
+      performanceCategory = performanceVsAverage >= 25
+          ? 'Excellent'
+          : performanceVsAverage >= 0
+              ? 'Good'
+              : performanceVsAverage >= -25
+                  ? 'Average'
+                  : 'Below Average';
+    }
+
     return PostInsightsModel(
       postId: widget.postId,
       authorUid: post?.authorUid ?? '',
@@ -68,17 +137,23 @@ class _PostInsightsScreenState extends ConsumerState<PostInsightsScreen> {
       likes: likes,
       comments: comments,
       reposts: reposts,
-      shares: 0,
-      bookmarks: 0,
+      // This app treats a repost as a share and a save as a bookmark, both of
+      // which are real per-post counters on the post document.
+      shares: reposts,
+      bookmarks: saves,
+      saves: saves,
       engagementRate: engagementRate,
-      performanceVsAverage: 0.0,
-      performanceCategory: 'Based on real post activity',
+      performanceVsAverage: performanceVsAverage,
+      performanceCategory: performanceCategory,
       createdAt: post?.createdAt ?? DateTime.now(),
     );
   }
 
   void _selectTimeRange(InsightsTimeRange range) {
-    setState(() => _selectedRange = range);
+    setState(() {
+      _selectedRange = range;
+      _insights = _buildInsights(_post, _dash);
+    });
   }
 
   String _getRangeLabel() {
@@ -113,6 +188,12 @@ class _PostInsightsScreenState extends ConsumerState<PostInsightsScreen> {
         ? context.palette.textSecondary
         : context.palette.textSecondary;
 
+    // Live post + real account dashboard (reach trend, average engagement).
+    final livePost = ref.watch(_insightPostProvider(widget.postId)).valueOrNull;
+    if (livePost != null) _post = livePost;
+    _dash = ref.watch(creatorDashboardProvider).valueOrNull;
+    _insights = _buildInsights(_post, _dash);
+
     return Scaffold(
       backgroundColor: backgroundColor,
       appBar: AppBar(
@@ -132,7 +213,7 @@ class _PostInsightsScreenState extends ConsumerState<PostInsightsScreen> {
               context,
               title: 'How insights work',
               message:
-                  'Views, reach and engagement are counted from real Firestore activity on this post. Numbers refresh when you reopen this screen.',
+                  'Views, engagement and saves are counted from real Firestore activity on this post, and the reach trend comes from your live account analytics. Numbers refresh automatically.',
             ),
           ),
         ],
@@ -181,11 +262,11 @@ class _PostInsightsScreenState extends ConsumerState<PostInsightsScreen> {
       child: Row(
         children: [
           // Post image
-          widget.post?.mediaUrls.isNotEmpty == true
+          _post?.mediaUrls.isNotEmpty == true
               ? ClipRRect(
                   borderRadius: BorderRadius.circular(DesignTokens.radiusMd),
                   child: CachedNetworkImage(
-                    imageUrl: widget.post!.mediaUrls.first,
+                    imageUrl: _post!.mediaUrls.first,
                     width: 80,
                     height: 80,
                     fit: BoxFit.cover,
@@ -205,8 +286,8 @@ class _PostInsightsScreenState extends ConsumerState<PostInsightsScreen> {
                     color: context.palette.surface,
                     borderRadius: BorderRadius.circular(DesignTokens.radiusMd),
                   ),
-                  child: Icon(Icons.image,
-                      size: 40, color: context.palette.textMuted),
+                  child: Icon(Icons.article_outlined,
+                      size: 36, color: context.palette.textMuted),
                 ),
           const SizedBox(width: PostgramSpacing.space3),
           Expanded(
@@ -216,30 +297,43 @@ class _PostInsightsScreenState extends ConsumerState<PostInsightsScreen> {
                 Row(
                   children: [
                     AvatarWidget(
-                      photoUrl: widget.post?.authorPhotoUrl,
-                      name: 'alexandra.doe',
+                      photoUrl: _post?.authorPhotoUrl,
+                      name: _post?.displayNameOrUsername ?? 'Post',
                       radius: 14,
                     ),
                     const SizedBox(width: PostgramSpacing.space1),
-                    Text('alexandra.doe',
+                    Flexible(
+                      child: Text(
+                        _post?.displayNameOrUsername ?? 'Post',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: PostgramTypography.bodyStyle(context,
                                 color: textColor)
-                            .copyWith(fontWeight: FontWeight.w600)),
-                    const SizedBox(width: PostgramSpacing.space1),
-                    Icon(Icons.verified_rounded,
-                        color: context.palette.info, size: 14),
+                            .copyWith(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    if (_post?.authorIsVerified == true) ...[
+                      const SizedBox(width: PostgramSpacing.space1),
+                      Icon(Icons.verified_rounded,
+                          color: context.palette.info, size: 14),
+                    ],
                   ],
                 ),
                 const SizedBox(height: PostgramSpacing.space1),
-                Text('Yesterday, 10:45 AM',
-                    style: PostgramTypography.captionStyle(context,
-                        color: subtitleColor)),
+                Text(
+                  _post != null ? _formatDate(_post!.createdAt) : 'Recent post',
+                  style: PostgramTypography.captionStyle(context,
+                      color: subtitleColor),
+                ),
                 const SizedBox(height: PostgramSpacing.space1),
                 Text(
-                  'Morning brews and productive views. #coffee #work',
+                  (_post?.content.trim().isNotEmpty == true)
+                      ? _post!.content.trim()
+                      : 'No caption',
                   style:
                       PostgramTypography.bodyStyle(context, color: textColor),
                   maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ],
             ),
@@ -334,7 +428,7 @@ class _PostInsightsScreenState extends ConsumerState<PostInsightsScreen> {
               icon: Icons.remove_red_eye_outlined,
               label: 'Total Views',
               value: NumberFormatter.format(_insights.totalViews),
-              chart: _buildLineChart([100, 150, 120, 200, 180, 220, 250],
+              chart: _buildLineChart(_seriesFor(_insights.totalViews),
                   context.palette.brand),
               isDarkMode: isDarkMode,
               surfaceColor: surfaceColor,
@@ -350,7 +444,7 @@ class _PostInsightsScreenState extends ConsumerState<PostInsightsScreen> {
               icon: Icons.people_outline,
               label: 'Reach',
               value: NumberFormatter.format(_insights.reach),
-              chart: _buildLineChart([80, 120, 100, 150, 130, 170, 190],
+              chart: _buildLineChart(_seriesFor(_insights.reach),
                   context.palette.link),
               isDarkMode: isDarkMode,
               surfaceColor: surfaceColor,
@@ -448,7 +542,9 @@ class _PostInsightsScreenState extends ConsumerState<PostInsightsScreen> {
               _buildEngagementItem(Icons.bookmark_outline, 'Bookmarks',
                   NumberFormatter.format(_insights.bookmarks)),
               _buildEngagementItem(
-                  Icons.pie_chart_outline, 'Engagement', '14.5%',
+                  Icons.pie_chart_outline,
+                  'Engagement',
+                  '${_insights.engagementRate.toStringAsFixed(1)}%',
                   showChart: true),
             ],
           ),
@@ -473,7 +569,7 @@ class _PostInsightsScreenState extends ConsumerState<PostInsightsScreen> {
                     style: PostgramTypography.bodyStyle(context,
                         color: textColor)),
                 const Spacer(),
-                Text('1.1%',
+                Text('${_insights.engagementRate.toStringAsFixed(1)}%',
                     style: PostgramTypography.heading4Style(context,
                         color: context.palette.brand)),
               ],
@@ -532,7 +628,9 @@ class _PostInsightsScreenState extends ConsumerState<PostInsightsScreen> {
                   PostgramTypography.heading4Style(context, color: textColor)),
           const SizedBox(height: PostgramSpacing.space2),
           Text(
-            'This post is performing 35% better than your average. High engagement from non-followers.',
+            _insights.totalViews > 0
+                ? '${_insights.likes + _insights.comments + _insights.reposts} total engagements across ${_insights.totalViews} views (${_insights.engagementRate.toStringAsFixed(1)}% rate).'
+                : 'Engagement breakdown will update as viewers interact with this post.',
             style: PostgramTypography.bodyStyle(context, color: textColor),
           ),
           const SizedBox(height: PostgramSpacing.space3),
@@ -543,16 +641,16 @@ class _PostInsightsScreenState extends ConsumerState<PostInsightsScreen> {
               mainAxisAlignment: MainAxisAlignment.spaceAround,
               children: [
                 _buildBarChartItem(
-                    'Likes', 15200, context.palette.brand),
-                _buildBarChartItem('Shares', 890, context.palette.link),
+                    'Likes', _insights.likes, context.palette.brand),
+                _buildBarChartItem('Reposts', _insights.reposts, context.palette.link),
                 _buildBarChartItem(
-                    'Comments', 450, PostgramColors.secondaryViolet),
+                    'Comments', _insights.comments, PostgramColors.secondaryViolet),
               ],
             ),
           ),
           const SizedBox(height: PostgramSpacing.space1),
           Center(
-              child: Text('Likes vs. Shares vs. Comments',
+              child: Text('Likes vs. Reposts vs. Comments',
                   style: TextStyle(fontSize: 12, color: Colors.grey.shade600))),
         ],
       ),
@@ -560,8 +658,10 @@ class _PostInsightsScreenState extends ConsumerState<PostInsightsScreen> {
   }
 
   Widget _buildBarChartItem(String label, int value, Color color) {
-    final maxValue = 15200.0;
-    final height = (value / maxValue) * 60;
+    final maxRaw = [_insights.likes, _insights.reposts, _insights.comments, 1]
+        .reduce((a, b) => a > b ? a : b);
+    final maxValue = maxRaw.toDouble();
+    final height = ((value / maxValue) * 60).clamp(4.0, 60.0);
     return Column(
       children: [
         Container(

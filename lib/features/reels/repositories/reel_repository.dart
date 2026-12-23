@@ -6,6 +6,15 @@ import 'package:postgram/features/reels/models/reel_model.dart';
 import 'package:postgram/features/reels/models/reel_sound_model.dart';
 import 'package:postgram/shared/models/notification_model.dart';
 
+/// A saved reel paired with the moment it was bookmarked. Used by the unified
+/// bookmarks system so reels and posts can be merged and sorted together.
+class SavedReel {
+  const SavedReel({required this.reel, required this.savedAt});
+
+  final ReelModel reel;
+  final DateTime savedAt;
+}
+
 /// Reel Repository - Handles all data operations for reels
 class ReelRepository {
   final FirebaseFirestore _firestore;
@@ -171,6 +180,198 @@ class ReelRepository {
           .toSet();
     } catch (_) {
       return const <String>{};
+    }
+  }
+
+  /// Creator uids the viewer follows (For You relationship signal, spec §2).
+  Future<Set<String>> getFollowedCreatorIds({int limit = 400}) async {
+    try {
+      final userId = _currentUserId;
+      if (userId.isEmpty) return const <String>{};
+      final snapshot = await _firestore
+          .collection('users')
+          .doc(userId)
+          .collection('following')
+          .limit(limit)
+          .get();
+      return snapshot.docs
+          .map((doc) => doc.id)
+          .where((id) => id.trim().isNotEmpty)
+          .toSet();
+    } catch (_) {
+      return const <String>{};
+    }
+  }
+
+  /// Lower-cased interest hashtags/topics the viewer selected (onboarding
+  /// `users/{uid}.interests`) or engaged with (`feed_preferences/{uid}`), used
+  /// for the interest-matching signal. Fetched once; never blocks the feed.
+  Future<Set<String>> getInterestHashtags() async {
+    final userId = _currentUserId;
+    if (userId.isEmpty) return const <String>{};
+    final tags = <String>{};
+    try {
+      final results = await Future.wait([
+        _firestore.collection('users').doc(userId).get(),
+        _firestore.collection('feed_preferences').doc(userId).get(),
+      ]);
+      final userData = results[0].data();
+      final rawInterests = userData?['interests'];
+      if (rawInterests is List) {
+        for (final i in rawInterests) {
+          final norm = i?.toString().trim().toLowerCase().replaceAll('#', '');
+          if (norm != null && norm.isNotEmpty) tags.add(norm);
+        }
+      }
+      final prefsData = results[1].data();
+      final topics = prefsData?['selectedTopics'];
+      if (topics is List) {
+        for (final t in topics) {
+          String? name;
+          if (t is Map) {
+            name = t['name']?.toString();
+          } else {
+            name = t?.toString();
+          }
+          final norm = name?.trim().toLowerCase().replaceAll('#', '');
+          if (norm != null && norm.isNotEmpty) tags.add(norm);
+        }
+      }
+    } catch (_) {
+      // Interest signals are optional; absence must not break the feed.
+    }
+    return tags;
+  }
+
+  /// Records an intentional replay (distinct from an auto-loop). Increments the
+  /// reel's aggregate `replays` counter and the per-user engagement doc, which
+  /// feeds the For You replay signal (spec §4, §3).
+  Future<void> recordReplay(String reelId, String creatorId) async {
+    try {
+      final userId = _currentUserId;
+      await _firestore.collection(_reelsCollection).doc(reelId).update({
+        'replays': FieldValue.increment(1),
+      });
+      if (userId.isEmpty || creatorId.isEmpty) return;
+      await _firestore
+          .collection('users')
+          .doc(userId)
+          .collection('reel_engagements')
+          .doc(reelId)
+          .set({
+            'reelId': reelId,
+            'creatorId': creatorId,
+            'replays': FieldValue.increment(1),
+            'updatedAt': Timestamp.now(),
+          }, SetOptions(merge: true));
+    } catch (_) {
+      // Replay tracking must never break playback.
+    }
+  }
+
+  /// Marks a reel the viewer skipped almost immediately, so the ranker can
+  /// demote it (spec §3 skip behaviour, §6 negative feedback).
+  Future<void> recordSkip(String reelId, String creatorId) async {
+    final userId = _currentUserId;
+    if (userId.isEmpty || reelId.isEmpty) return;
+    try {
+      await _firestore
+          .collection('users')
+          .doc(userId)
+          .collection('reel_engagements')
+          .doc(reelId)
+          .set({
+            'reelId': reelId,
+            'creatorId': creatorId,
+            'skipped': true,
+            'updatedAt': Timestamp.now(),
+          }, SetOptions(merge: true));
+    } catch (_) {
+      // Skip tracking is best-effort.
+    }
+  }
+
+  /// Persists an explicit "Not interested" so the exclusion survives refreshes
+  /// and devices (spec §4 reel_not_interested, §6). Stores the reel's creator +
+  /// hashtags so similar content is demoted too.
+  Future<void> markNotInterested(
+    String reelId,
+    String creatorId,
+    List<String> hashtags,
+  ) async {
+    final userId = _currentUserId;
+    if (userId.isEmpty || reelId.isEmpty) return;
+    try {
+      await _firestore
+          .collection('users')
+          .doc(userId)
+          .collection('reel_engagements')
+          .doc(reelId)
+          .set({
+            'reelId': reelId,
+            'creatorId': creatorId,
+            'hashtags': hashtags,
+            'notInterested': true,
+            'updatedAt': Timestamp.now(),
+          }, SetOptions(merge: true));
+    } catch (_) {
+      // Negative feedback is best-effort; the session-level exclusion still
+      // applies via the feed notifier.
+    }
+  }
+
+  /// Per-user behavioural signals for the For You ranker: intentional replays,
+  /// skipped reels, and not-interested reels/creators/hashtags. Reads the
+  /// owner-only `users/{uid}/reel_engagements` subcollection (rules-gated).
+  Future<ReelEngagementSignals> getReelEngagementSignals({
+    int limit = 80,
+  }) async {
+    final userId = _currentUserId;
+    if (userId.isEmpty) return const ReelEngagementSignals();
+    try {
+      final snapshot = await _firestore
+          .collection('users')
+          .doc(userId)
+          .collection('reel_engagements')
+          .orderBy('updatedAt', descending: true)
+          .limit(limit)
+          .get();
+      final replays = <String, int>{};
+      final skipped = <String>{};
+      final notInterestedReels = <String>{};
+      final notInterestedCreators = <String>{};
+      final notInterestedHashtags = <String>{};
+      for (final doc in snapshot.docs) {
+        final d = doc.data();
+        final reelId = (d['reelId'] as String?) ?? doc.id;
+        final creatorId = (d['creatorId'] as String?) ?? '';
+        if (d['replays'] is num && (d['replays'] as num) > 0) {
+          replays[reelId] = (d['replays'] as num).toInt();
+        }
+        if (d['skipped'] == true) skipped.add(reelId);
+        if (d['notInterested'] == true) {
+          notInterestedReels.add(reelId);
+          if (creatorId.isNotEmpty) notInterestedCreators.add(creatorId);
+          final tags = d['hashtags'];
+          if (tags is List) {
+            for (final t in tags) {
+              final norm = t?.toString().trim().toLowerCase().replaceAll('#', '');
+              if (norm != null && norm.isNotEmpty) {
+                notInterestedHashtags.add(norm);
+              }
+            }
+          }
+        }
+      }
+      return ReelEngagementSignals(
+        replaysByReel: replays,
+        skippedReelIds: skipped,
+        notInterestedReelIds: notInterestedReels,
+        notInterestedCreators: notInterestedCreators,
+        notInterestedHashtags: notInterestedHashtags,
+      );
+    } catch (_) {
+      return const ReelEngagementSignals();
     }
   }
 
@@ -606,6 +807,71 @@ class ReelRepository {
     } catch (e) {
       throw Exception('Failed to get saved reels: $e');
     }
+  }
+
+  /// Live stream of the signed-in user's saved reels, newest save first, each
+  /// paired with its `savedAt`.
+  ///
+  /// Backed by `reel_saves` using the same query shape as [getSavedReels] (and
+  /// therefore the same composite index), so saving or un-saving a reel updates
+  /// the bookmarks screen immediately without a manual refresh.
+  Stream<List<SavedReel>> streamSavedReels({int limit = 200}) {
+    final uid = _currentUserId;
+    if (uid.isEmpty) return Stream.value(const <SavedReel>[]);
+    return _firestore
+        .collection(_reelSavesCollection)
+        .where('userId', isEqualTo: uid)
+        .orderBy('savedAt', descending: true)
+        .limit(limit)
+        .snapshots()
+        .asyncMap((snapshot) async {
+          final ids = <String>[];
+          final savedAtById = <String, DateTime>{};
+          for (final doc in snapshot.docs) {
+            final reelId = doc['reelId'] as String?;
+            if (reelId == null || reelId.isEmpty) continue;
+            if (savedAtById.containsKey(reelId)) continue;
+            ids.add(reelId);
+            final raw = doc['savedAt'];
+            savedAtById[reelId] = raw is Timestamp
+                ? raw.toDate()
+                : (raw is DateTime ? raw : DateTime.now());
+          }
+          if (ids.isEmpty) return const <SavedReel>[];
+
+          final fetched = await Future.wait(ids.map(_getReelDocIfReadable));
+          final readable = fetched.whereType<DocumentSnapshot>().toList();
+          final reels = await _hydrateCreators(
+            readable.map(ReelModel.fromFirestore).toList(),
+          );
+          // Every reel in this stream is saved by definition.
+          final hydrated = _applyViewerSets(reels, (<String>{}, ids.toSet()));
+          hydrated.sort((a, b) => ids.indexOf(a.id).compareTo(ids.indexOf(b.id)));
+          return [
+            for (final reel in hydrated)
+              SavedReel(reel: reel, savedAt: savedAtById[reel.id] ?? DateTime.now()),
+          ];
+        });
+  }
+
+  /// Live set of reel ids the signed-in user has saved (bookmarked). This is the
+  /// shared source of truth that keeps the reels feed save button in sync with
+  /// the bookmark system and across devices. Firestore snapshots emit local
+  /// pending writes immediately, so the button also reflects a tap without
+  /// waiting for the server round-trip.
+  Stream<Set<String>> streamSavedReelIds() {
+    final uid = _currentUserId;
+    if (uid.isEmpty) return Stream.value(const <String>{});
+    return _firestore
+        .collection(_reelSavesCollection)
+        .where('userId', isEqualTo: uid)
+        .snapshots()
+        .map(
+          (snapshot) => snapshot.docs
+              .map((doc) => doc['reelId'] as String?)
+              .whereType<String>()
+              .toSet(),
+        );
   }
 
   /// One saved-reel doc read that swallows permission-denied (a reel the user
@@ -1319,4 +1585,21 @@ class ReelsPage {
   final List<ReelModel> reels;
   final DocumentSnapshot<Map<String, dynamic>>? cursor;
   final bool hasMore;
+}
+
+/// Per-user reel behavioural signals consumed by [ReelRankContext] (spec §4, §6).
+class ReelEngagementSignals {
+  const ReelEngagementSignals({
+    this.replaysByReel = const <String, int>{},
+    this.skippedReelIds = const <String>{},
+    this.notInterestedReelIds = const <String>{},
+    this.notInterestedCreators = const <String>{},
+    this.notInterestedHashtags = const <String>{},
+  });
+
+  final Map<String, int> replaysByReel;
+  final Set<String> skippedReelIds;
+  final Set<String> notInterestedReelIds;
+  final Set<String> notInterestedCreators;
+  final Set<String> notInterestedHashtags;
 }

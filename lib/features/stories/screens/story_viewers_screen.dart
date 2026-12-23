@@ -97,36 +97,42 @@ class _StoryViewersScreenState extends ConsumerState<StoryViewersScreen> {
         }
         return Column(
           children: [
-            SizedBox(
-              height: 132,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: Row(
                 children: [
-                  const Text(
-                    'Your Story',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
+                  Expanded(
+                    child: _statChip(
+                      Icons.visibility_outlined,
+                      '${selected.viewerUids.length}',
+                      'Views',
                     ),
                   ),
-                  const Text(
-                    '2 hours ago · 248 views',
-                    style: TextStyle(color: Colors.white54, fontSize: 11),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _statChip(
+                      selected.mediaType == StoryMediaType.video
+                          ? Icons.videocam_outlined
+                          : Icons.photo_outlined,
+                      selected.mediaType == StoryMediaType.video
+                          ? 'Video'
+                          : 'Photo',
+                      'Format',
+                    ),
                   ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      _statChip(
-                        Icons.visibility_outlined,
-                        '248',
-                        'Total Views',
-                      ),
-                      const SizedBox(width: 12),
-                      _statChip(Icons.favorite_border, '36', 'Likes'),
-                      const SizedBox(width: 12),
-                      _statChip(Icons.chat_bubble_outline, '12', 'Replies'),
-                    ],
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _statChip(
+                      Icons.people_outline,
+                      selected.audience == 'closeFriends'
+                          ? 'Close'
+                          : selected.audience == 'followers'
+                              ? 'Followers'
+                              : selected.audience == 'custom'
+                                  ? 'Custom'
+                                  : 'Everyone',
+                      'Audience',
+                    ),
                   ),
                 ],
               ),

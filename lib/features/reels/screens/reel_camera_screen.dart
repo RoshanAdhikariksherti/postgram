@@ -2,16 +2,23 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:camera/camera.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
+import 'package:postgram/core/widgets/media_size_guard.dart';
 import 'package:postgram/features/audio_library/models/audio_track_model.dart';
 import 'package:postgram/features/reels/services/reel_video_file_service.dart';
 import 'package:video_player/video_player.dart';
 
 /// TikTok-style in-app reel recorder. A selected sound is passed through to
 /// publish, where it is mixed into the recorded video before upload.
+///
+/// Duet mode: the source reel plays alongside the camera preview so the
+/// creator reacts to it; the published reel references the source and the
+/// feed renders both videos side-by-side.
 class ReelCameraScreen extends StatefulWidget {
   const ReelCameraScreen({
     super.key,
@@ -19,12 +26,24 @@ class ReelCameraScreen extends StatefulWidget {
     this.musicName,
     this.musicArtist,
     this.musicUrl,
+    this.duetOfReelId,
+    this.duetVideoUrl,
+    this.replyToCommentId,
+    this.replyCommentText,
   });
 
   final String? musicId;
   final String? musicName;
   final String? musicArtist;
   final String? musicUrl;
+
+  /// Reel being duetted (also used for video comment replies).
+  final String? duetOfReelId;
+  final String? duetVideoUrl;
+
+  /// Comment being answered with a video reply (duet-style overlay).
+  final String? replyToCommentId;
+  final String? replyCommentText;
 
   @override
   State<ReelCameraScreen> createState() => _ReelCameraScreenState();
@@ -54,6 +73,13 @@ class _ReelCameraScreenState extends State<ReelCameraScreen>
       (_musicId?.trim().isNotEmpty ?? false) &&
       (_musicUrl?.trim().isNotEmpty ?? false);
 
+  bool get _isDuetMode =>
+      (widget.duetOfReelId?.trim().isNotEmpty ?? false) &&
+      (widget.duetVideoUrl?.trim().isNotEmpty ?? false);
+
+  VideoPlayerController? _duetSourceController;
+  bool _duetSourceMuted = false;
+
   @override
   void initState() {
     super.initState();
@@ -63,6 +89,32 @@ class _ReelCameraScreenState extends State<ReelCameraScreen>
     _musicArtist = widget.musicArtist;
     _musicUrl = widget.musicUrl;
     unawaited(_initializeCamera());
+    if (_isDuetMode) unawaited(_initializeDuetSource());
+  }
+
+  Future<void> _initializeDuetSource() async {
+    final url = widget.duetVideoUrl!.trim();
+    try {
+      final controller = VideoPlayerController.networkUrl(Uri.parse(url));
+      await controller.initialize();
+      await controller.setLooping(true);
+      await controller.setVolume(_duetSourceMuted ? 0 : 1);
+      if (!mounted) {
+        await controller.dispose();
+        return;
+      }
+      if (!_isDuetMode) {
+        await controller.dispose();
+        return;
+      }
+      final old = _duetSourceController;
+      _duetSourceController = controller;
+      await old?.dispose();
+      setState(() {});
+      await controller.play();
+    } catch (error) {
+      debugPrint('Duet source could not be loaded: $error');
+    }
   }
 
   @override
@@ -86,6 +138,16 @@ class _ReelCameraScreenState extends State<ReelCameraScreen>
 
   Future<void> _initializeCamera() async {
     if (!mounted || _busy) return;
+    if (kIsWeb) {
+      // The camera plugin has no web implementation. Gallery picking still
+      // works, so surface that instead of failing silently.
+      setState(() {
+        _cameraLoading = false;
+        _cameraError =
+            'Camera recording is available in the mobile app. On web, choose a video from Gallery below.';
+      });
+      return;
+    }
     setState(() {
       _cameraLoading = true;
       _cameraError = null;
@@ -247,9 +309,19 @@ class _ReelCameraScreenState extends State<ReelCameraScreen>
     try {
       final picked = await _picker.pickVideo(source: ImageSource.gallery);
       if (picked != null && mounted) {
-        final localVideo = await ReelVideoFileService.makeLocalCopy(picked);
-        setState(() => _busy = false);
-        await _openPublish(localVideo);
+        if (!kIsWeb &&
+            rejectOversizedMedia(
+              context,
+              picked,
+              maxBytes: MediaSizeLimits.reelMaxVideoBytes,
+              mediaLabel: 'video',
+            )) {
+          return;
+        }
+        // Web keeps the blob URL; mobile copies into app storage.
+        final prepared = await ReelVideoFileService.prepareForPublish(picked);
+        if (mounted) setState(() => _busy = false);
+        await _openPublish(prepared.path);
         return;
       }
     } catch (error) {
@@ -272,9 +344,9 @@ class _ReelCameraScreenState extends State<ReelCameraScreen>
     });
   }
 
-  Future<void> _openPublish([File? video]) async {
-    final selectedVideo = video ?? _recordedVideo;
-    if (selectedVideo == null || _busy) return;
+  Future<void> _openPublish([String? videoPath]) async {
+    final selectedPath = videoPath ?? _recordedVideo?.path;
+    if (selectedPath == null || selectedPath.isEmpty || _busy) return;
     setState(() => _busy = true);
     await _recordedPreview?.pause();
     await _releaseCamera();
@@ -283,11 +355,14 @@ class _ReelCameraScreenState extends State<ReelCameraScreen>
       await context.push(
         '/reels/publish',
         extra: {
-          'videoPath': selectedVideo.path,
+          'videoPath': selectedPath,
           if (_musicId != null) 'musicId': _musicId,
           if (_musicName != null) 'musicName': _musicName,
           if (_musicArtist != null) 'musicArtist': _musicArtist,
           if (_musicUrl != null) 'musicUrl': _musicUrl,
+          if (widget.duetOfReelId != null) 'duetOfReelId': widget.duetOfReelId,
+          if (widget.replyToCommentId != null)
+            'replyToCommentId': widget.replyToCommentId,
         },
       );
     } finally {
@@ -325,6 +400,8 @@ class _ReelCameraScreenState extends State<ReelCameraScreen>
     if (camera != null) unawaited(camera.dispose());
     final preview = _recordedPreview;
     if (preview != null) unawaited(preview.dispose());
+    final duetSource = _duetSourceController;
+    if (duetSource != null) unawaited(duetSource.dispose());
     super.dispose();
   }
 
@@ -341,9 +418,9 @@ class _ReelCameraScreenState extends State<ReelCameraScreen>
         fit: StackFit.expand,
         children: [
           if (hasRecordedPreview)
-            _recordedVideoPreview(preview!)
+            _duetStage(left: _duetSourcePane(), right: _recordedVideoPreview(preview!))
           else if (_camera?.value.isInitialized == true)
-            _liveCameraPreview(_camera!)
+            _duetStage(left: _duetSourcePane(), right: _liveCameraPreview(_camera!))
           else
             ColoredBox(color: palette.background),
           const _CameraFadeOverlay(),
@@ -452,6 +529,108 @@ class _ReelCameraScreenState extends State<ReelCameraScreen>
           ),
         ),
       ),
+    );
+  }
+
+  /// Side-by-side stage: source reel on the left, camera/recording on the
+  /// right (TikTok duet layout). Falls back to full-bleed when not in duet.
+  Widget _duetStage({required Widget left, required Widget right}) {
+    if (!_isDuetMode) return right;
+    return Row(
+      children: [
+        Expanded(child: left),
+        Expanded(child: right),
+      ],
+    );
+  }
+
+  Widget _duetSourcePane() {
+    if (!_isDuetMode) return const SizedBox.shrink();
+    final controller = _duetSourceController;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        ColoredBox(color: Colors.black),
+        if (controller?.value.isInitialized == true)
+          FittedBox(
+            fit: BoxFit.cover,
+            clipBehavior: Clip.hardEdge,
+            child: SizedBox(
+              width: controller!.value.size.width,
+              height: controller.value.size.height,
+              child: VideoPlayer(controller),
+            ),
+          )
+        else
+          const Center(
+            child: SizedBox(
+              width: 24,
+              height: 24,
+              child: CircularProgressIndicator(color: Colors.white70),
+            ),
+          ),
+        // Mute toggle for the source audio while recording.
+        Positioned(
+          top: 10,
+          right: 10,
+          child: IconButton.filledTonal(
+            onPressed: () {
+              final c = _duetSourceController;
+              if (c == null || !c.value.isInitialized) return;
+              setState(() => _duetSourceMuted = !_duetSourceMuted);
+              c.setVolume(_duetSourceMuted ? 0 : 1);
+            },
+            style: IconButton.styleFrom(
+              backgroundColor: Colors.black54,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(40, 40),
+            ),
+            icon: Icon(
+              _duetSourceMuted
+                  ? Icons.volume_off_rounded
+                  : Icons.volume_up_rounded,
+              size: 20,
+            ),
+          ),
+        ),
+        // Video reply sticker: the comment being answered.
+        if (widget.replyCommentText?.trim().isNotEmpty == true)
+          Positioned(
+            left: 10,
+            right: 10,
+            top: 60,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.62),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: Colors.white24),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.chat_bubble_rounded,
+                    color: Colors.white70,
+                    size: 16,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      widget.replyCommentText!.trim(),
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        height: 1.3,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
     );
   }
 

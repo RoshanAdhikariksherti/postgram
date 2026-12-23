@@ -33,6 +33,7 @@ class _PollEditorScreenState extends ConsumerState<PollEditorScreen> {
     TextEditingController(),
     TextEditingController(),
   ];
+  final List<String?> _optionEmojis = [null, null];
   Duration _duration = const Duration(hours: 24);
   PollVisibility _visibility = PollVisibility.public;
   bool _publishing = false;
@@ -49,16 +50,22 @@ class _PollEditorScreenState extends ConsumerState<PollEditorScreen> {
   Future<void> _publish() async {
     if (_publishing) return;
     final question = _questionController.text.trim();
-    final answers = _optionControllers
-        .map((controller) => controller.text.trim())
-        .where((answer) => answer.isNotEmpty)
-        .toList();
+    final optionEntries = <(String text, String? emoji)>[
+      for (var i = 0; i < _optionControllers.length; i++)
+        if (_optionControllers[i].text.trim().isNotEmpty)
+          (_optionControllers[i].text.trim(), _optionEmojis[i]),
+    ];
+    final answers = [for (final e in optionEntries) e.$1];
     if (question.isEmpty) {
       _feedback('Write a question before publishing.');
       return;
     }
     if (answers.length < 2) {
       _feedback('Add at least two poll options.');
+      return;
+    }
+    if (answers.toSet().length != answers.length) {
+      _feedback('Options must be different.');
       return;
     }
     final user = ref.read(authRepositoryProvider).currentUser;
@@ -85,8 +92,12 @@ class _PollEditorScreenState extends ConsumerState<PollEditorScreen> {
       final result = await ref.read(pollRepositoryProvider).createPollPost(
             question: question,
             options: [
-              for (var i = 0; i < answers.length; i++)
-                PollOption(id: 'option_$i', text: answers[i]),
+              for (var i = 0; i < optionEntries.length; i++)
+                PollOption(
+                  id: 'option_$i',
+                  text: optionEntries[i].$1,
+                  emoji: optionEntries[i].$2,
+                ),
             ],
             username: user.email?.split('@').first ?? 'user',
             displayName: profileName?.isNotEmpty == true
@@ -260,17 +271,24 @@ class _PollEditorScreenState extends ConsumerState<PollEditorScreen> {
                     padding: const EdgeInsets.only(top: 4),
                     child: Row(
                       children: [
-                        Container(
-                          width: 32,
-                          height: 32,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: context.palette.brandSoft,
-                            borderRadius: BorderRadius.circular(8),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: () => _pickEmoji(i),
+                          child: Container(
+                            width: 34,
+                            height: 34,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: context.palette.brandSoft,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: _optionEmojis[i] != null
+                                ? Text(_optionEmojis[i]!,
+                                    style: const TextStyle(fontSize: 17))
+                                : Text('${i + 1}',
+                                    style: TextStyle(
+                                        color: _purple, fontWeight: FontWeight.w700)),
                           ),
-                          child: Text('${i + 1}',
-                              style: TextStyle(
-                                  color: _purple, fontWeight: FontWeight.w700)),
                         ),
                         const SizedBox(width: 10),
                         Expanded(
@@ -371,7 +389,10 @@ class _PollEditorScreenState extends ConsumerState<PollEditorScreen> {
                                   Border.all(color: context.palette.brandSoft),
                               borderRadius: BorderRadius.circular(9),
                             ),
-                            child: Text(_optionControllers[i].text.trim(),
+                            child: Text(
+                                _optionEmojis[i] != null
+                                    ? '${_optionEmojis[i]} ${_optionControllers[i].text.trim()}'
+                                    : _optionControllers[i].text.trim(),
                                 style: TextStyle(color: _ink)),
                           ),
                       Text(
@@ -474,14 +495,74 @@ class _PollEditorScreenState extends ConsumerState<PollEditorScreen> {
 
   void _addOption() {
     if (_optionControllers.length >= 4) return;
-    setState(() => _optionControllers.add(TextEditingController()));
+    setState(() {
+      _optionControllers.add(TextEditingController());
+      _optionEmojis.add(null);
+    });
   }
 
   void _removeOption(int index) {
     if (_optionControllers.length <= 2) return;
     setState(() {
       _optionControllers.removeAt(index).dispose();
+      _optionEmojis.removeAt(index);
     });
+  }
+
+  Future<void> _pickEmoji(int index) async {
+    const quickEmojis = ['🔥', '❤️', '👍', '🎉', '😂', '😮', '🤔', '💯', '✅', '⭐', '🚀', '🎵'];
+    final chosen = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Text('Pick option emoji',
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                  const Spacer(),
+                  if (_optionEmojis[index] != null)
+                    TextButton(
+                      onPressed: () => Navigator.of(ctx).pop(''),
+                      child: const Text('Clear'),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  for (final emoji in quickEmojis)
+                    InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () => Navigator.of(ctx).pop(emoji),
+                      child: Container(
+                        width: 44,
+                        height: 44,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: context.palette.surface,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: context.palette.border),
+                        ),
+                        child: Text(emoji, style: const TextStyle(fontSize: 22)),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (chosen == null || !mounted) return;
+    setState(() => _optionEmojis[index] = chosen.isEmpty ? null : chosen);
   }
 }
 
@@ -497,11 +578,14 @@ class _SectionHeading extends StatelessWidget {
           const Icon(Icons.circle, size: 0),
           Icon(icon, color: context.palette.brand, size: 20),
           const SizedBox(width: 8),
-          Text(title,
-              style: TextStyle(
-                  color: context.palette.textPrimary,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700)),
+          Flexible(
+            child: Text(title,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                    color: context.palette.textPrimary,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700)),
+          ),
         ],
       );
 }

@@ -1,8 +1,10 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:go_router/go_router.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
+import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 import 'package:postgram/features/authentication/widgets/password_requirements.dart';
 import 'package:postgram/features/authentication/widgets/password_strength_indicator.dart';
 
@@ -15,7 +17,7 @@ import 'package:postgram/features/authentication/widgets/password_strength_indic
 ///
 /// ============================================================================
 
-class ResetPasswordScreen extends StatefulWidget {
+class ResetPasswordScreen extends ConsumerStatefulWidget {
   final String? token;
   final String? email;
 
@@ -26,10 +28,10 @@ class ResetPasswordScreen extends StatefulWidget {
   });
 
   @override
-  State<ResetPasswordScreen> createState() => _ResetPasswordScreenState();
+  ConsumerState<ResetPasswordScreen> createState() => _ResetPasswordScreenState();
 }
 
-class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
+class _ResetPasswordScreenState extends ConsumerState<ResetPasswordScreen> {
   final _formKey = GlobalKey<FormState>();
   final _newPasswordController = TextEditingController();
   final _confirmPasswordController = TextEditingController();
@@ -64,7 +66,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
     try {
       final newPassword = _newPasswordController.text;
       final token = widget.token?.trim();
-      final auth = FirebaseAuth.instance;
+      final auth = ref.read(authRepositoryProvider);
       if (token != null && token.isNotEmpty) {
         await auth.confirmPasswordReset(code: token, newPassword: newPassword);
       } else if (auth.currentUser != null) {

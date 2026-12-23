@@ -1,0 +1,1034 @@
+﻿diff --git a/firestore.rules b/firestore.rules
+index 2aadcf3..d4b43f9 100644
+--- a/firestore.rules
++++ b/firestore.rules
+@@ -152,6 +152,45 @@ service cloud.firestore {
+ 
+ 
+ 
++    // The unread badge counter is a nested map keyed by participant uid, written
++    // by the chat repository: a sender raises the recipient's counter by exactly
++    // one per message (`unread.<other>: FieldValue.increment(1)`) and a reader
++    // resets only their own counter to zero (`unread.<self>: 0`). To keep the
++    // atomic message-send batch from failing we allow the `unread` key in the
++    // update allowlist, but this guard enforces participant-scoped authorization:
++    //   * exactly one participant key may change per write;
++    //   * a participant may reset ONLY their own counter, and only to 0;
++    //   * a sender may raise ONLY the other participant's counter, and only by
++    //     +1 ΓÇö never to an arbitrary value, and never their own.
++    // Anything else (arbitrary counts, resetting or inflating someone else's
++    // count, editing a non-participant key, or batching two changes at once) is
++    // rejected. `affectedKeys()` is matched with hasOnly() rather than positional
++    // indexing, which the rules engine does not support on that result.
++    function validUnreadChange() {
++
++      let oldUnread = resource.data.get('unread', {});
++
++      let newUnread = request.resource.data.get('unread', {});
++
++      let changed = newUnread.diff(oldUnread).affectedKeys();
++
++      let me = request.auth.uid;
++
++      let parts = resource.data.participants;
++
++      let other = parts[0] == me ? parts[1] : parts[0];
++
++      return
++
++        (changed.hasOnly([me]) && newUnread.get(me, 0) == 0) ||
++
++        (changed.hasOnly([other]) &&
++          newUnread.get(other, 0) == oldUnread.get(other, 0) + 1);
++
++    }
++
++
++
+     function callPrivacyData(userId) {
+ 
+       let path = /databases/$(database)/documents/users/$(userId)/call_privacy/policy;
+@@ -505,15 +544,16 @@ service cloud.firestore {
+     // comments, views). Lets any signed-in user react without letting them
+ 
+     // rewrite post content.
+-
+     function onlyPostCountersChanged() {
+ 
+-      return request.resource.data.diff(resource.data).affectedKeys()
++      let changed = request.resource.data.diff(resource.data).affectedKeys();
+ 
+-        .hasOnly([
++      return changed.hasOnly([
+ 
+           'likesCount', 'likedByUids',
+ 
++          'lovesCount', 'lovedByUids',
++
+           'repostsCount', 'repostedByUids',
+ 
+           'sharesCount', 'shareCount',
+@@ -522,7 +562,77 @@ service cloud.firestore {
+ 
+           'updatedAt', 'lastCommentAt',
+ 
+-        ]);
++        ])
++
++        // Every numeric counter may move by at most ┬▒1 per write, so a single
++
++        // request cannot fake a huge like/view count (ranking manipulation).
++
++        && (!('likesCount' in changed) || postCounterDelta('likesCount'))
++
++        && (!('lovesCount' in changed) || postCounterDelta('lovesCount'))
++
++        && (!('repostsCount' in changed) || postCounterDelta('repostsCount'))
++
++        && (!('sharesCount' in changed) || postCounterDelta('sharesCount'))
++
++        && (!('shareCount' in changed) || postCounterDelta('shareCount'))
++
++        && (!('commentsCount' in changed) || postCounterDelta('commentsCount'))
++
++        && (!('viewsCount' in changed) || postCounterDelta('viewsCount'))
++
++        && (!('bookmarksCount' in changed) || postCounterDelta('bookmarksCount'))
++
++        && (!('saveCount' in changed) || postCounterDelta('saveCount'))
++
++        // A non-author may only toggle their OWN membership in a by-uids array
++
++        // (like / love / repost) ΓÇö never add or remove someone else's uid.
++
++        && (!('likedByUids' in changed) || postActorFlipped('likedByUids'))
++
++        && (!('lovedByUids' in changed) || postActorFlipped('lovedByUids'))
++
++        && (!('repostedByUids' in changed) || postActorFlipped('repostedByUids'))
++
++        // Each reaction count must move together with its by-uids array, so the
++
++        // counter can never be inflated independently of real memberships.
++
++        && (('likesCount' in changed) == ('likedByUids' in changed))
++
++        && (('lovesCount' in changed) == ('lovedByUids' in changed))
++
++        && (('repostsCount' in changed) == ('repostedByUids' in changed));
++
++    }
++
++
++
++    // Counter may only change by -1, 0, or +1 relative to the stored value.
++
++    function postCounterDelta(field) {
++
++      let oldV = resource.data.get(field, 0);
++
++      let newV = request.resource.data.get(field, 0);
++
++      return newV == oldV + 1 || newV == oldV - 1 || newV == oldV;
++
++    }
++
++
++
++    // The acting user's presence in the given uid-array must have flipped
++
++    // (added themselves or removed themselves), and nobody else's.
++
++    function postActorFlipped(field) {
++
++      return !(request.auth.uid in request.resource.data.get(field, []))
++
++        != !(request.auth.uid in resource.data.get(field, []));
+ 
+     }
+ 
+@@ -542,7 +652,7 @@ service cloud.firestore {
+ 
+         request.resource.data.diff(resource.data).affectedKeys()
+ 
+-          .hasOnly(['followersCount', 'updatedAt'])
++          .hasOnly(['followersCount', 'followingCount', 'updatedAt'])
+ 
+       );
+ 
+@@ -560,9 +670,13 @@ service cloud.firestore {
+ 
+         allow create: if isAuthenticated() &&
+ 
+-          followerId == request.auth.uid &&
++          request.resource.data.uid == followerId &&
+ 
+-          request.resource.data.uid == request.auth.uid;
++          // Either the follower adds themselves, or the profile owner adds a
++
++          // follower when approving a follow request.
++
++          (followerId == request.auth.uid || isOwner(userId));
+ 
+         allow update: if false;
+ 
+@@ -580,7 +694,9 @@ service cloud.firestore {
+ 
+         allow read: if isAuthenticated();
+ 
+-        allow write: if isOwner(userId);
++        // Own list, or adding oneself when the other side approves a follow.
++
++        allow write: if isOwner(userId) || followingId == request.auth.uid;
+ 
+       }
+ 
+@@ -666,6 +782,14 @@ service cloud.firestore {
+ 
+ 
+ 
++      match /loves/{postId} {
++
++        allow read, write: if isOwner(userId);
++
++      }
++
++
++
+       match /reposts/{postId} {
+ 
+         allow read, write: if isOwner(userId);
+@@ -674,6 +798,26 @@ service cloud.firestore {
+ 
+ 
+ 
++      // Negative-feedback stores (Phase 2b): owner-only. Written by
++      // FeedRepository.markNotInterested / hidePost and read back by the feed
++      // to filter posts the viewer dismissed.
++
++      match /not_interested/{postId} {
++
++        allow read, write: if isOwner(userId);
++
++      }
++
++
++
++      match /hidden_posts/{postId} {
++
++        allow read, write: if isOwner(userId);
++
++      }
++
++
++
+       match /muted_users/{targetUid} {
+ 
+         allow read, write: if isOwner(userId);
+@@ -759,7 +903,8 @@ service cloud.firestore {
+ 
+ 
+ 
+-      // Collections are private to the owner and explicitly invited viewers.
++      // Collections are owned by the creator; readable by the owner, invited
++      // collaborators, and ΓÇö when public (isPrivate == false) ΓÇö any signed-in user.
+ 
+       match /collections/{collectionId} {
+ 
+@@ -767,13 +912,15 @@ service cloud.firestore {
+ 
+           (isAuthenticated() &&
+ 
+-           request.auth.uid in resource.data.get('sharedWith', []));
++           (resource.data.get('isPrivate', true) == false ||
++
++            request.auth.uid in resource.data.get('sharedWith', [])));
+ 
+         allow create: if isOwner(userId) &&
+ 
+           request.resource.data.ownerId == request.auth.uid &&
+ 
+-          request.resource.data.get('isPrivate', true) == true &&
++          request.resource.data.get('isPrivate', true) is bool &&
+ 
+           request.resource.data.get('sharedWith', []) is list &&
+ 
+@@ -793,7 +940,7 @@ service cloud.firestore {
+ 
+             request.resource.data.ownerId == resource.data.ownerId &&
+ 
+-            request.resource.data.get('isPrivate', true) == true &&
++            request.resource.data.get('isPrivate', true) is bool &&
+ 
+             request.resource.data.get('sharedWith', []) is list &&
+ 
+@@ -813,8 +960,6 @@ service cloud.firestore {
+ 
+             request.resource.data.ownerId == resource.data.ownerId &&
+ 
+-            request.resource.data.get('isPrivate', true) == true &&
+-
+             resource.data.get('sharedWith', []) is list &&
+ 
+             request.resource.data.get('sharedWith', []) is list &&
+@@ -919,6 +1064,20 @@ service cloud.firestore {
+ 
+       }
+ 
++
++
++      // Per-user reel behavioural signals (watch seconds, replays, skips,
++
++      // not-interested) that feed the personalized For You ranking. Strictly
++
++      // owner-only: another user's behavioural data is never exposed (spec ┬º7).
++
++      match /reel_engagements/{reelId} {
++
++        allow read, write: if isOwner(userId);
++
++      }
++
+     }
+ 
+ 
+@@ -957,11 +1116,7 @@ service cloud.firestore {
+ 
+       allow get: if canViewPost(resource.data);
+ 
+-      allow list: if isAuthenticated() &&
+-
+-        (resource.data.authorUid == request.auth.uid ||
+-
+-         resource.data.audience == 'public');
++      allow list: if isAuthenticated() && canViewPost(resource.data);
+ 
+       allow create: if isAuthenticated() && request.resource.data.authorUid == request.auth.uid;
+ 
+@@ -1079,7 +1234,7 @@ service cloud.firestore {
+ 
+           'isE2EE', 'e2eeEnabledAt', 'e2eeEnabledBy',
+ 
+-          'typing'
++          'typing', 'unread'
+ 
+         ]) &&
+ 
+@@ -1095,7 +1250,17 @@ service cloud.firestore {
+ 
+           request.resource.data.e2eeEnabledBy == request.auth.uid ||
+ 
+-          request.resource.data.e2eeEnabledBy == null);
++          request.resource.data.e2eeEnabledBy == null) &&
++
++        // `unread` is in the allowlist above so the atomic send batch is not
++        // rejected; this gate restricts which participant counters may change
++        // and by how much (see validUnreadChange).
++
++        (!request.resource.data.diff(resource.data).affectedKeys()
++
++            .hasAny(['unread']) ||
++
++          validUnreadChange());
+ 
+       allow delete: if false;
+ 
+@@ -1509,7 +1674,68 @@ service cloud.firestore {
+ 
+         (resource.data.fromUid == request.auth.uid ||
+ 
+-         resource.data.toUid == request.auth.uid);
++          resource.data.toUid == request.auth.uid);
++
++    }
++
++
++
++    // Group join requests (memberApproval flow). A signed-in non-member can
++    // file a request for a group that requires approval; the group's owner or
++    // an admin reviews and resolves it. Approving adds the user via the normal
++    // group update rules (admin path).
++
++    match /group_join_requests/{requestId} {
++
++      function isGroupManager(groupId) {
++
++        let g = get(/databases/$(database)/documents/groups/$(groupId)).data;
++
++        return isAuthenticated() && (
++
++          request.auth.uid == g.get('ownerUid', '') ||
++
++          request.auth.uid in g.get('adminUids', [])
++
++        );
++
++      }
++
++
++
++      allow read: if isAuthenticated() && (
++
++        resource.data.requesterUid == request.auth.uid ||
++
++        isGroupManager(resource.data.groupId));
++
++      allow create: if isAuthenticated() &&
++
++        request.resource.data.requesterUid == request.auth.uid &&
++
++        request.resource.data.status == 'pending' &&
++
++        request.resource.data.groupId is string &&
++
++        !(request.auth.uid in get(
++
++          /databases/$(database)/documents/groups/$(request.resource.data.groupId)
++
++        ).data.get('memberUids', []));
++
++      allow update: if isGroupManager(resource.data.groupId) &&
++
++        request.resource.data.diff(resource.data).affectedKeys()
++
++          .hasOnly(['status']) &&
++
++        request.resource.data.status in ['approved', 'rejected'];
++
++      allow delete: if isAuthenticated() && (
++
++        resource.data.requesterUid == request.auth.uid ||
++
++        isGroupManager(resource.data.groupId));
+ 
+     }
+ 
+@@ -1833,6 +2059,20 @@ service cloud.firestore {
+ 
+ 
+ 
++      // Uids granted a custom-role permission (flat array written by the app,
++
++      // since rules cannot iterate the customRoles list of maps).
++
++      function roleHolders(perm) {
++
++        return get(/databases/$(database)/documents/communities/$(communityId))
++
++          .data.get('rolePermUids', {}).get(perm, []);
++
++      }
++
++
++
+       function isAcceptingCommunityInvite(oldMembers, newMembers) {
+ 
+         let invitePath = /databases/$(database)/documents/community_invitations/$(communityId + '_' + request.auth.uid);
+@@ -1887,7 +2127,20 @@ service cloud.firestore {
+ 
+            isAcceptingCommunityInvite(
+ 
+-             resource.data.memberUids, request.resource.data.memberUids))));
++             resource.data.memberUids, request.resource.data.memberUids))) ||
++
++         (request.auth.uid in roleHolders('manageMembers') &&
++
++          request.resource.data.diff(resource.data).affectedKeys()
++
++            .hasOnly(['memberUids', 'moderatorUids', 'updatedAt'])) ||
++
++         (request.auth.uid in roleHolders('manageSettings') &&
++
++          request.resource.data.diff(resource.data).affectedKeys()
++
++            .hasOnly(['settings', 'settingsUpdatedAt', 'name', 'description',
++                      'topics', 'isPrivate', 'rules', 'updatedAt'])));
+ 
+       allow delete: if isAuthenticated() && resource.data.ownerUid == request.auth.uid;
+ 
+@@ -1915,7 +2168,11 @@ service cloud.firestore {
+ 
+             get(/databases/$(database)/documents/communities/$(communityId)).data.get('settings', {}).get('allowMemberPosts', true) == true &&
+ 
+-            request.resource.data.get('isAnnouncement', false) != true));
++            request.resource.data.get('isAnnouncement', false) != true) ||
++
++           (request.auth.uid in get(/databases/$(database)/documents/communities/$(communityId)).data.memberUids &&
++
++            request.auth.uid in roleHolders('postAnnouncements')));
+ 
+         allow update: if isAuthenticated() && (
+ 
+@@ -1925,7 +2182,11 @@ service cloud.firestore {
+ 
+           (request.auth.uid in get(/databases/$(database)/documents/communities/$(communityId)).data.memberUids &&
+ 
+-           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likedBy', 'likeCount']))
++           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likedBy', 'likeCount'])) ||
++
++          (request.auth.uid in roleHolders('pinPosts') &&
++
++           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isPinned', 'pinnedAt']))
+ 
+         );
+ 
+@@ -1933,7 +2194,9 @@ service cloud.firestore {
+ 
+           resource.data.authorUid == request.auth.uid ||
+ 
+-          isCommunityModOrOwner(get(/databases/$(database)/documents/communities/$(communityId)).data)
++          isCommunityModOrOwner(get(/databases/$(database)/documents/communities/$(communityId)).data) ||
++
++          request.auth.uid in roleHolders('deletePosts')
+ 
+         );
+ 
+@@ -1971,7 +2234,9 @@ service cloud.firestore {
+ 
+           exists(/databases/$(database)/documents/communities/$(communityId));
+ 
+-        allow update: if isCommunityModerator() &&
++        allow update: if (isCommunityModerator() ||
++
++          request.auth.uid in roleHolders('approveRequests')) &&
+ 
+           resource.data.status == 'pending' &&
+ 
+@@ -2091,7 +2356,17 @@ service cloud.firestore {
+ 
+         resource.data.authorUid == request.auth.uid;
+ 
+-      allow create, update: if false;
++      // The owner may archive their own story immediately (manual archive or
++      // the client-side expiry sweep) without waiting for the cleanup cron.
++      allow create: if isAuthenticated() &&
++
++        request.resource.data.authorUid == request.auth.uid;
++
++      allow update: if isAuthenticated() &&
++
++        resource.data.authorUid == request.auth.uid &&
++
++        request.resource.data.authorUid == request.auth.uid;
+ 
+     }
+ 
+@@ -2455,22 +2730,6 @@ service cloud.firestore {
+ 
+ 
+ 
+-    match /poll_votes/{voteId} {
+-
+-      allow read: if isAuthenticated();
+-
+-      allow create: if isAuthenticated() &&
+-
+-        request.resource.data.userId == request.auth.uid;
+-
+-      allow update, delete: if isAuthenticated() &&
+-
+-        resource.data.userId == request.auth.uid;
+-
+-    }
+-
+-
+-
+     // Story highlights
+ 
+     match /story_highlights/{highlightId} {
+@@ -2606,182 +2865,248 @@ service cloud.firestore {
+ 
+ 
+     // Live streaming: discovery is public to signed-in users, the host owns
+-
+-    // the stream document, and any viewer may only bump the presence counter.
+-
++    // the stream document, counters and gifts are server-authoritative, chat
++    // is schema- and rate-limit-validated, and RTC signaling is strictly scoped
++    // to the host and each viewer's own peer document.
+     match /live_streams/{streamId} {
++      function streamRef() {
++        return /databases/$(database)/documents/live_streams/$(streamId);
++      }
+ 
+-      allow read: if isAuthenticated() &&
+-
+-        (resource.data.isPrivate != true || resource.data.hostUid == request.auth.uid);
+-
+-      allow create: if isAuthenticated() &&
++      function streamData() {
++        return get(streamRef()).data;
++      }
+ 
+-        request.resource.data.hostUid == request.auth.uid;
++      function isStreamHost() {
++        return isAuthenticated() &&
++          exists(streamRef()) &&
++          streamData().hostUid == request.auth.uid;
++      }
+ 
+-      allow update, delete: if isAuthenticated() &&
++      function canAccessStream() {
++        return isAuthenticated() &&
++          exists(streamRef()) &&
++          (streamData().isPrivate != true ||
++           streamData().hostUid == request.auth.uid);
++      }
+ 
+-        resource.data.hostUid == request.auth.uid;
++      function isValidSdp(sdp) {
++        return sdp is map &&
++          sdp.keys().hasOnly(['sdp', 'type']) &&
++          sdp.sdp is string &&
++          sdp.sdp.size() > 0 &&
++          sdp.sdp.size() <= 65536 &&
++          sdp.type in ['offer', 'answer', 'pranswer', 'rollback'];
++      }
+ 
+-      allow update: if isAuthenticated() &&
++      function isValidIceCandidate(data) {
++        return data.keys().hasOnly(['candidate', 'sdpMid', 'sdpMLineIndex', 'sessionId']) &&
++          data.sessionId is string &&
++          data.sessionId.size() > 0 &&
++          data.sessionId.size() <= 128 &&
++          data.get('candidate', '') is string &&
++          data.get('candidate', '').size() <= 2048 &&
++          (data.get('sdpMid', null) == null ||
++           (data.sdpMid is string && data.sdpMid.size() <= 64)) &&
++          (data.get('sdpMLineIndex', null) == null ||
++           (data.sdpMLineIndex is int && data.sdpMLineIndex >= 0 && data.sdpMLineIndex <= 64));
++      }
+ 
+-        request.resource.data.diff(resource.data).affectedKeys()
++      function validChatRateLimit() {
++        let ratePath = /databases/$(database)/documents/live_streams/$(streamId)/chat_rate/$(request.auth.uid);
++        return getAfter(ratePath).data.lastMessageAt == request.time &&
++          (!exists(ratePath) ||
++           request.time >= get(ratePath).data.lastMessageAt + duration.value(1, 's'));
++      }
+ 
+-          .hasOnly(['viewerCount', 'peakViewers']);
++      allow read: if isAuthenticated() &&
++        (resource.data.isPrivate != true || resource.data.hostUid == request.auth.uid);
+ 
++      allow create: if isAuthenticated() &&
++        request.resource.data.hostUid == request.auth.uid &&
++        request.resource.data.get('viewerCount', 0) == 0 &&
++        request.resource.data.get('peakViewers', 0) == 0;
+ 
++      // Host may update stream settings/lifecycle, but cannot arbitrarily
++      // manipulate viewerCount or peakViewers (server-authoritative via
++      // Cloud Functions joinLiveStream / leaveLiveStream / cleanupStaleLiveViewers).
++      allow update: if isAuthenticated() &&
++        resource.data.hostUid == request.auth.uid &&
++        request.resource.data.hostUid == resource.data.hostUid &&
++        (!request.resource.data.diff(resource.data).affectedKeys()
++            .hasAny(['viewerCount', 'peakViewers']) ||
++         (resource.data.status == 'scheduled' &&
++          request.resource.data.status == 'live' &&
++          request.resource.data.get('viewerCount', 0) == 0 &&
++          request.resource.data.get('peakViewers', 0) == 0));
+ 
+-      match /chat/{messageId} {
++      allow delete: if isAuthenticated() &&
++        resource.data.hostUid == request.auth.uid;
+ 
++      // Server-managed viewer session documents for idempotent presence.
++      match /viewers/{viewerUid} {
+         allow read: if isAuthenticated() &&
++          (request.auth.uid == viewerUid || isStreamHost());
++        allow write: if false;
++      }
+ 
+-          (get(/databases/$(database)/documents/live_streams/$(streamId)).data.isPrivate != true ||
+-
+-           get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostUid == request.auth.uid);
+-
+-        allow create: if isAuthenticated() &&
+-
+-          (get(/databases/$(database)/documents/live_streams/$(streamId)).data.isPrivate != true ||
++      // Per-user rate-limit state updated atomically alongside chat creates.
++      match /chat_rate/{userId} {
++        allow read: if isOwner(userId);
++        allow create: if isOwner(userId) &&
++          request.resource.data.keys().hasOnly(['lastMessageAt']) &&
++          request.resource.data.lastMessageAt == request.time;
++        allow update: if isOwner(userId) &&
++          request.resource.data.keys().hasOnly(['lastMessageAt']) &&
++          request.resource.data.lastMessageAt == request.time &&
++          request.time >= resource.data.lastMessageAt + duration.value(1, 's');
++        allow delete: if false;
++      }
+ 
+-           get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostUid == request.auth.uid) &&
++      match /chat/{messageId} {
++        allow read: if canAccessStream();
+ 
+-          request.resource.data.userId == request.auth.uid;
++        allow create: if canAccessStream() &&
++          request.resource.data.keys().hasOnly([
++            'userId', 'username', 'photoUrl', 'text', 'kind', 'sentAt'
++          ]) &&
++          request.resource.data.userId == request.auth.uid &&
++          request.resource.data.username is string &&
++          request.resource.data.username.size() > 0 &&
++          request.resource.data.username.size() <= 64 &&
++          (request.resource.data.get('photoUrl', null) == null ||
++           (request.resource.data.photoUrl is string &&
++            request.resource.data.photoUrl.size() <= 1024)) &&
++          request.resource.data.text is string &&
++          request.resource.data.text.trim().size() > 0 &&
++          request.resource.data.text.size() <= 500 &&
++          request.resource.data.kind in ['message', 'emoji', 'follow'] &&
++          request.resource.data.sentAt == request.time &&
++          (request.resource.data.kind != 'message' ||
++           streamData().allowComments != false ||
++           isStreamHost()) &&
++          validChatRateLimit();
+ 
+         allow update, delete: if false;
+-
+       }
+ 
+-
+-
+-      // Gift events are public room interactions. Keep them immutable so the
+-
+-      // sender cannot rewrite or remove gifts after everyone has seen them.
+-
++      // Gift events are server-authoritative (created only by sendLiveGift
++      // Cloud Function after catalog lookup, wallet balance check, debit,
++      // idempotency verification, and creator earnings credit).
+       match /gifts/{giftId} {
+-
+-        allow read: if isAuthenticated() &&
+-
+-          (get(/databases/$(database)/documents/live_streams/$(streamId)).data.isPrivate != true ||
+-
+-           get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostUid == request.auth.uid);
+-
+-        allow create: if isAuthenticated() &&
+-
+-          (get(/databases/$(database)/documents/live_streams/$(streamId)).data.isPrivate != true ||
+-
+-           get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostUid == request.auth.uid) &&
+-
+-          (get(/databases/$(database)/documents/live_streams/$(streamId)).data.allowGifts != false ||
+-
+-           get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostUid == request.auth.uid) &&
+-
+-          request.resource.data.userId == request.auth.uid;
+-
+-        allow update, delete: if false;
+-
++        allow read: if canAccessStream();
++        allow create, update, delete: if false;
+       }
+ 
+-
+-
+-      // WebRTC signaling peer documents for group/live calls.
+-
+-      match /rtc_peers/{peerId} {
+-
+-        allow read: if isAuthenticated();
+-
+-        allow create, update: if isAuthenticated();
+-
+-        allow delete: if isAuthenticated();
+-
++      // Server-only idempotency keys for gift transactions.
++      match /gift_idempotency/{key} {
++        allow read, write: if false;
+       }
+ 
+-
+-
+       match /invites/{inviteeUid} {
+-
+         allow read: if isAuthenticated() &&
++          (isStreamHost() || request.auth.uid == inviteeUid);
+ 
+-          (request.auth.uid == get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostUid ||
+-
+-           request.auth.uid == inviteeUid);
+-
+-        allow create, update: if isAuthenticated() &&
+-
+-          request.auth.uid == get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostUid &&
+-
++        allow create, update: if isStreamHost() &&
+           request.resource.data.streamId == streamId &&
+-
+           request.resource.data.hostUid == request.auth.uid &&
+-
+           request.resource.data.inviteeUid == inviteeUid &&
+-
+           request.resource.data.status == 'pending';
+ 
+-        allow delete: if isAuthenticated() &&
+-
+-          request.auth.uid == get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostUid;
+-
++        allow delete: if isStreamHost();
+       }
+ 
+-
+-
++      // Scoped WebRTC signaling peer documents. The previous broad
++      // overlapping match /rtc_peers/{peerId} block has been removed.
+       match /rtc_peers/{viewerUid} {
+-
+         allow read: if isAuthenticated() &&
++          (isStreamHost() || (request.auth.uid == viewerUid && canAccessStream()));
++
++        allow create: if isAuthenticated() && (
++          (request.auth.uid == viewerUid &&
++           canAccessStream() &&
++           request.resource.data.keys().hasOnly([
++             'viewerUid', 'sessionId', 'status', 'createdAt', 'updatedAt'
++           ]) &&
++           request.resource.data.viewerUid == viewerUid &&
++           request.resource.data.sessionId is string &&
++           request.resource.data.sessionId.size() > 0 &&
++           request.resource.data.sessionId.size() <= 128 &&
++           request.resource.data.get('status', 'waiting') == 'waiting') ||
++          (isStreamHost() &&
++           request.resource.data.keys().hasOnly(['offer', 'updatedAt', 'status']) &&
++           (!('offer' in request.resource.data) || isValidSdp(request.resource.data.offer)))
++        );
+ 
+-          (request.auth.uid == viewerUid ||
+-
+-           request.auth.uid == get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostUid);
+-
+-        allow create, update: if isAuthenticated() &&
+-
+-          (request.auth.uid == viewerUid ||
+-
+-           request.auth.uid == get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostUid);
++        allow update: if isAuthenticated() && (
++          (request.auth.uid == viewerUid &&
++           canAccessStream() &&
++           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
++             'viewerUid', 'sessionId', 'status', 'answer', 'createdAt', 'updatedAt'
++           ]) &&
++           request.resource.data.get('viewerUid', viewerUid) == viewerUid &&
++           (!('sessionId' in request.resource.data) ||
++            (request.resource.data.sessionId is string &&
++             request.resource.data.sessionId.size() > 0 &&
++             request.resource.data.sessionId.size() <= 128)) &&
++           (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['answer']) ||
++            isValidSdp(request.resource.data.answer))) ||
++          (isStreamHost() &&
++           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
++             'offer', 'status', 'updatedAt'
++           ]) &&
++           (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['offer']) ||
++            isValidSdp(request.resource.data.offer)))
++        );
+ 
+         allow delete: if isAuthenticated() &&
+-
+-          (request.auth.uid == viewerUid ||
+-
+-           request.auth.uid == get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostUid);
+-
+-
++          (request.auth.uid == viewerUid || isStreamHost());
+ 
+         match /hostCandidates/{candId} {
+-
+           allow read: if isAuthenticated() &&
++            (isStreamHost() || (request.auth.uid == viewerUid && canAccessStream()));
+ 
+-            (request.auth.uid == viewerUid ||
+-
+-             request.auth.uid == get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostUid);
+-
+-          allow create: if isAuthenticated() &&
++          allow create: if isStreamHost() && isValidIceCandidate(request.resource.data);
+ 
+-            request.auth.uid == get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostUid;
++          allow update: if false;
+ 
++          allow delete: if isStreamHost();
+         }
+ 
+-
+-
+         match /viewerCandidates/{candId} {
+-
+           allow read: if isAuthenticated() &&
+-
+-            (request.auth.uid == viewerUid ||
+-
+-             request.auth.uid == get(/databases/$(database)/documents/live_streams/$(streamId)).data.hostUid);
++            (isStreamHost() || (request.auth.uid == viewerUid && canAccessStream()));
+ 
+           allow create: if isAuthenticated() &&
++            request.auth.uid == viewerUid &&
++            canAccessStream() &&
++            isValidIceCandidate(request.resource.data);
+ 
+-            request.auth.uid == viewerUid;
++          allow update: if false;
+ 
++          allow delete: if isAuthenticated() &&
++            (request.auth.uid == viewerUid || isStreamHost());
+         }
+-
+       }
+-
+     }
+ 
++    // Trusted server-managed wallets and gift transaction ledgers.
++    // Users may read their own balance and ledger, never write them directly.
++    match /wallets/{userId} {
++      allow read: if isOwner(userId);
++      allow write: if false;
+ 
++      match /transactions/{txId} {
++        allow read: if isOwner(userId);
++        allow write: if false;
++      }
++    }
++
++    // Read-only authoritative virtual gift catalog (Admin SDK writes only).
++    match /gift_catalog/{giftId} {
++      allow read: if isAuthenticated();
++      allow write: if false;
++    }
+ 
+     // Public reels can be read by signed-in users; private reels are owner-only.
+ 
+@@ -2823,7 +3148,7 @@ service cloud.firestore {
+ 
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+ 
+-          'likes', 'comments', 'views', 'saves', 'shares', 'updatedAt'
++          'likes', 'comments', 'views', 'saves', 'shares', 'watchSeconds', 'replays', 'updatedAt'
+ 
+         ])
+ 
+@@ -3367,6 +3692,120 @@ service cloud.firestore {
+ 
+ 
+ 
++    // =========================================================================
++    // FEED RANKING & EVENT TRACKING  (Phase 2 DRAFT ΓÇö NOT deployed to prod)
++    // =========================================================================
++    // Written by lib/core/analytics/event_tracker.dart. Rules mirror the exact
++    // write shapes so the emulator test can prove them; deploying to
++    // postgram-51dc3 requires explicit approval.
++
++    // Append-only behavioural event log. A user may write ONLY their own
++    // events (actor == auth.uid) with an allowlisted type; NO user may read
++    // another user's behavioral data ΓÇö only a moderation admin can (spec ┬º7).
++    match /events/{eventId} {
++
++      allow create: if isAuthenticated()
++
++        && request.resource.data.actor == request.auth.uid
++
++        && request.resource.data.keys().hasAll(['type', 'actor', 'contentType', 'ts'])
++
++        && request.resource.data.type in ['impression', 'view', 'open', 'not_interested', 'hide', 'profile_visit', 'search', 'completion', 'replay', 'skip', 'watch_duration'];
++
++      allow read: if isModerationAdmin();
++
++      allow update, delete: if false;
++
++    }
++
++
++
++    // Per-post aggregate counters (impressions / opens / notInterested / hidden).
++
++    // Readable by the post's author or an admin; a write may only touch the
++
++    // known counter fields (client uses atomic increment + serverTimestamp).
++
++    match /post_analytics/{postId} {
++
++      allow read: if isModerationAdmin()
++
++        || (isAuthenticated()
++
++            && get(/databases/$(database)/documents/posts/$(postId)).data.authorUid == request.auth.uid);
++
++      allow create: if isAuthenticated()
++
++        && request.resource.data.keys().hasOnly(['impressions', 'opens', 'notInterested', 'hidden', 'updatedAt']);
++
++      allow update: if isAuthenticated()
++
++        && request.resource.data.diff(resource.data).affectedKeys()
++
++             .hasOnly(['impressions', 'opens', 'notInterested', 'hidden', 'updatedAt']);
++
++      allow delete: if isModerationAdmin();
++
++    }
++
++
++
++    // Per-reel aggregate counters folded from the reel event log (spec ┬º4/┬º10).
++
++    // Readable by the reel's creator or an admin; a write may only touch the
++
++    // known counter fields (client uses atomic increment + serverTimestamp).
++
++    match /reel_analytics/{reelId} {
++
++      allow read: if isModerationAdmin()
++
++        || (isAuthenticated()
++
++            && get(/databases/$(database)/documents/reels/$(reelId)).data.creatorId == request.auth.uid);
++
++      allow create: if isAuthenticated()
++
++        && request.resource.data.keys().hasOnly(['impressions', 'views', 'completions', 'replays', 'skips', 'notInterested', 'profileVisits', 'watchSeconds', 'updatedAt']);
++
++      allow update: if isAuthenticated()
++
++        && request.resource.data.diff(resource.data).affectedKeys()
++
++             .hasOnly(['impressions', 'views', 'completions', 'replays', 'skips', 'notInterested', 'profileVisits', 'watchSeconds', 'updatedAt']);
++
++      allow delete: if isModerationAdmin();
++
++    }
++
++
++
++    // Daily feed-generation rollups (requests, candidates/filtered, latency,
++
++    // impressions/opens/negative counts, average-position inputs). Written by
++
++    // the app via atomic increments; readable ONLY by a moderation admin.
++
++    match /feed_rollups/{dayId} {
++
++      allow read: if isModerationAdmin();
++
++      allow create: if isAuthenticated()
++
++        && request.resource.data.keys().hasOnly(['requests', 'candidates', 'filtered', 'emptyCount', 'sumLatencyMs', 'impressions', 'opens', 'notInterested', 'hidden', 'sumPosition', 'positionCount', 'updatedAt']);
++
++      allow update: if isAuthenticated()
++
++        && request.resource.data.diff(resource.data).affectedKeys()
++
++             .hasOnly(['requests', 'candidates', 'filtered', 'emptyCount', 'sumLatencyMs', 'impressions', 'opens', 'notInterested', 'hidden', 'sumPosition', 'positionCount', 'updatedAt']);
++
++      allow delete: if false;
++
++    }
++
++
++
+   }
+ 
+ }

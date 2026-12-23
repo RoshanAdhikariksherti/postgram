@@ -3,6 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:postgram/core/services/storage/cloudinary_admin_client.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
 import 'package:postgram/core/services/storage/media_storage_service.dart';
 
 /// A saved-post collection owned by the current user.
@@ -134,6 +135,27 @@ class CollectionsRepository {
     }
   }
 
+  /// Publicly discoverable collections (isPrivate == false) owned by anyone.
+  Stream<List<CollectionModel>> streamPublicCollections({int limit = 60}) {
+    try {
+      return _firestore
+          .collectionGroup('collections')
+          .where('isPrivate', isEqualTo: false)
+          .limit(limit)
+          .snapshots()
+          .map((snapshot) => snapshot.docs.map((document) {
+                final ownerId = document.reference.parent.parent?.id ?? '';
+                return CollectionModel.fromMap(
+                  document.id,
+                  document.data(),
+                  ownerId: ownerId,
+                );
+              }).toList());
+    } catch (_) {
+      return Stream.value([]);
+    }
+  }
+
   /// Create a collection and return its id.
   Future<String> createCollection({
     required String name,
@@ -234,6 +256,7 @@ class CollectionsRepository {
       folder: 'collections/$uid/$collectionId',
       fileName: '${_firestore.collection('_ids').doc().id}.$extension',
       contentType: mimeType,
+      maxBytes: MediaSizeLimits.postMaxImageBytes,
     );
     return result.url;
   }
@@ -293,4 +316,10 @@ final sharedCollectionsStreamProvider =
     StreamProvider.autoDispose<List<CollectionModel>>((ref) {
   if (FirebaseAuth.instance.currentUser == null) return Stream.value([]);
   return ref.watch(collectionsRepositoryProvider).streamSharedCollections();
+});
+
+final publicCollectionsStreamProvider =
+    StreamProvider.autoDispose<List<CollectionModel>>((ref) {
+  if (FirebaseAuth.instance.currentUser == null) return Stream.value([]);
+  return ref.watch(collectionsRepositoryProvider).streamPublicCollections();
 });

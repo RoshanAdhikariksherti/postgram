@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:flutter/services.dart';
@@ -20,17 +21,20 @@ import 'package:postgram/features/live/widgets/live_gift_catalog.dart';
 import 'package:postgram/features/live/widgets/live_tiktok_chat.dart';
 import 'package:postgram/features/live/widgets/live_tiktok_effect_picker.dart';
 import 'package:postgram/features/live/widgets/live_tiktok_effects.dart';
+import 'package:postgram/core/services/permissions/app_permissions_service.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 
 /// Live feature matching UIUX `x (12).png` (Go Live),
 /// `x (48).png` (Live Schedule).
 
 const _violet = Color(0xFF6425ED);
-const _accentViolet = Color(0xFF7C3AED);
 
 /// Go Live matching UIUX `x (12).png`.
 class GoLiveScreen extends ConsumerStatefulWidget {
-  const GoLiveScreen({super.key});
+  const GoLiveScreen({super.key, this.streamId});
+
+  /// Optional id of a scheduled stream the host chose to start now.
+  final String? streamId;
 
   @override
   ConsumerState<GoLiveScreen> createState() => _GoLiveScreenState();
@@ -54,6 +58,7 @@ class _GoLiveScreenState extends ConsumerState<GoLiveScreen>
   bool _micMuted = false;
   String? _streamId;
   MediaStream? _preview;
+  String? _cameraError;
   int _viewers = 0;
   int _likesCount = 0;
   int _elapsedSeconds = 0;
@@ -75,24 +80,72 @@ class _GoLiveScreenState extends ConsumerState<GoLiveScreen>
   /// Camera preview before going live; the actual stream opens on Start Live.
   Future<void> _openPreview() async {
     if (_preview != null || _live) return;
-    try {
-      final media = await navigator.mediaDevices.getUserMedia({
-        'audio': false,
-        'video': {'facingMode': _isFrontCamera ? 'user' : 'environment'},
-      });
-      _preview = media;
-      await _rtc.ensureRenderers();
-      _rtc.localRenderer.srcObject = media;
-      if (mounted) setState(() {});
-    } catch (_) {
+    if (mounted) setState(() => _cameraError = null);
+    // Live never asked for camera/mic permission before, so on mobile the
+    // capture failed silently when the OS permission was missing or denied.
+    final permitted = await AppPermissionsService.ensureCallPermissions(
+      isVideo: true,
+    );
+    if (!permitted) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Camera unavailable — check permissions'),
-          ),
-        );
+        setState(() {
+          _cameraError =
+              'Camera and microphone permission are required to go live.';
+        });
+      }
+      return;
+    }
+    final facingMode = _isFrontCamera ? 'user' : 'environment';
+    final attempts = <Map<String, dynamic>>[
+      {
+        'audio': false,
+        'video': {'facingMode': facingMode},
+      },
+      {
+        'audio': false,
+        'video': true,
+      },
+    ];
+    MediaStream? media;
+    Object? lastError;
+    for (var i = 0; i < attempts.length; i++) {
+      try {
+        media = await navigator.mediaDevices.getUserMedia(attempts[i]);
+        break;
+      } catch (error) {
+        lastError = error;
+        if (i < attempts.length - 1) {
+          await Future<void>.delayed(const Duration(milliseconds: 400));
+        }
       }
     }
+    if (media == null) {
+      if (mounted) {
+        setState(() => _cameraError = _describeCameraError(lastError));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(_describeCameraError(lastError))),
+        );
+      }
+      return;
+    }
+    _preview = media;
+    try {
+      await _rtc.ensureRenderers();
+      _rtc.localRenderer.srcObject = media;
+    } catch (_) {
+      // The renderer can only be claimed once; the broadcast re-initializes it.
+    }
+    if (mounted) setState(() => _cameraError = null);
+  }
+
+  String _describeCameraError(Object? error) {
+    final raw = error?.toString() ?? 'unknown error';
+    if (kIsWeb) {
+      return 'Camera unavailable ($raw). On web the page must be opened over '
+          'HTTPS (or localhost) and camera access allowed in the browser.';
+    }
+    return 'Camera unavailable ($raw). Grant camera and microphone permission, '
+        'then tap Retry.';
   }
 
   /// Releases the preview camera before the broadcast opens its own capture;
@@ -313,32 +366,81 @@ class _GoLiveScreenState extends ConsumerState<GoLiveScreen>
     setState(() => _starting = true);
     _repo = ref.read(liveStreamRepositoryProvider);
     String? createdId;
+    final adoptedId = widget.streamId;
+    String? newStreamId;
     try {
       final user = ref.read(authRepositoryProvider).currentUser;
       if (user == null) throw StateError('Sign in to go live.');
-      final stream = await _repo!.createStream(
-        hostUid: user.uid,
-        hostUsername: user.email?.split('@').first ?? 'user',
-        hostDisplayName: user.displayName ?? 'User',
-        hostPhotoUrl: user.photoURL,
-        title: _titleController.text.trim().isEmpty
-            ? 'Live'
-            : _titleController.text.trim(),
-        description: '$_audience · $_category',
-        category: _mapCategory(_category),
-        allowGifts: _allowGifts,
-        visualEffectId:
-            (_currentEffect == LiveTikTokEffect.original
-                    ? _visualEffect
-                    : _currentEffect.cameraEffect)
-                .id,
+      final permitted = await AppPermissionsService.ensureCallPermissions(
+        isVideo: true,
       );
-      createdId = stream.id;
-      await _repo!.goLive(stream.id);
+      if (!permitted) {
+        throw StateError(
+          'Camera and microphone permission are required to go live.',
+        );
+      }
+      final title = _titleController.text.trim().isEmpty
+          ? 'Live'
+          : _titleController.text.trim();
+      final isPrivate = _audience != 'Public';
+      final settings = (
+        allowGifts: _allowGifts,
+        allowComments: _allowComments,
+        saveReplay: _saveReplay,
+      );
+
+      if (adoptedId != null) {
+        // Starting a previously scheduled stream instead of creating a new
+        // document, so the schedule entry becomes this broadcast.
+        final scheduled = await _repo!.getStream(adoptedId);
+        if (scheduled == null || !scheduled.isScheduled) {
+          throw StateError('This scheduled live no longer exists.');
+        }
+        if (scheduled.hostUid != user.uid) {
+          throw StateError('Only the host can start this scheduled live.');
+        }
+        await _repo!.adoptScheduledStream(
+          adoptedId,
+          title: title,
+          description: '$_audience · $_category',
+          category: _mapCategory(_category),
+          allowGifts: settings.allowGifts,
+          allowComments: settings.allowComments,
+          saveReplay: settings.saveReplay,
+          visualEffectId: (_currentEffect == LiveTikTokEffect.original
+                  ? _visualEffect
+                  : _currentEffect.cameraEffect)
+              .id,
+        );
+      } else {
+        final stream = await _repo!.createStream(
+          hostUid: user.uid,
+          hostUsername: user.email?.split('@').first ?? 'user',
+          hostDisplayName: user.displayName ?? 'User',
+          hostPhotoUrl: user.photoURL,
+          title: title,
+          description: '$_audience · $_category',
+          category: _mapCategory(_category),
+          isPrivate: isPrivate,
+          allowGifts: settings.allowGifts,
+          allowComments: settings.allowComments,
+          saveReplay: settings.saveReplay,
+          visualEffectId: (_currentEffect == LiveTikTokEffect.original
+                  ? _visualEffect
+                  : _currentEffect.cameraEffect)
+              .id,
+        );
+        newStreamId = stream.id;
+      }
+      final streamId = adoptedId ?? newStreamId!;
+      createdId = streamId;
       await _stopPreview();
+      // Give the OS time to release the preview camera before re-capturing;
+      // an immediate second getUserMedia fails on many phones.
+      await Future<void>.delayed(const Duration(milliseconds: 450));
       await _rtc.startBroadcast(
-        streamId: stream.id,
-        title: stream.title,
+        streamId: streamId,
+        title: title,
         withCamera: true,
         isFrontCamera: _isFrontCamera,
       );
@@ -376,12 +478,27 @@ class _GoLiveScreenState extends ConsumerState<GoLiveScreen>
         _startDurationTimer();
         setState(() {
           _live = true;
-          _streamId = stream.id;
+          _streamId = streamId;
           _viewers = 0;
         });
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(const SnackBar(content: Text('You are now LIVE!')));
+        // Notify followers in real time that the (possibly scheduled) live has
+        // started. Fire-and-forget so it never blocks or fails the broadcast.
+        unawaited(
+          _repo!.notifyFollowersLive(
+            hostUid: user.uid,
+            hostUsername: user.email?.split('@').first ?? 'user',
+            hostDisplayName: user.displayName ?? 'User',
+            hostPhotoUrl: user.photoURL,
+            streamId: streamId,
+          ),
+        );
+        // Ask the signaling server to send FCM push (works even when the
+        // follower's app is closed). Best effort, independent of the in-app
+        // notification write above.
+        unawaited(_repo!.sendLiveGoLivePush(streamId));
       }
     } catch (e) {
       // Never leave a "live" document behind when the media layer failed.
@@ -529,6 +646,82 @@ class _GoLiveScreenState extends ConsumerState<GoLiveScreen>
     _openEffectPicker();
   }
 
+  Future<void> _flipCamera() async {
+    final switched = await _rtc.switchCamera();
+    if (mounted && switched) {
+      setState(() => _isFrontCamera = !_isFrontCamera);
+    }
+  }
+
+  void _toggleMic() {
+    final muted = _rtc.toggleMic();
+    setState(() => _micMuted = muted);
+  }
+
+  void _openMoreMenu() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => Container(
+        padding: const EdgeInsets.symmetric(vertical: 16),
+        decoration: BoxDecoration(
+          color: context.palette.surface,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(
+                'Broadcast controls',
+                style: TextStyle(
+                  color: context.palette.textPrimary,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.auto_awesome_rounded),
+              title: const Text('Effects'),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                _openEffectPicker();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.face_retouching_natural_rounded),
+              title: const Text('Beauty & Filters'),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                _openBeautyPanel();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.cameraswitch_rounded),
+              title: const Text('Flip camera'),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                _flipCamera();
+              },
+            ),
+            ListTile(
+              leading: Icon(
+                _micMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
+              ),
+              title: Text(_micMuted ? 'Unmute mic' : 'Mute mic'),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                _toggleMic();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _onEffectSelected(LiveTikTokEffect effect) {
     setState(() => _currentEffect = effect);
     final id = _streamId;
@@ -564,13 +757,7 @@ class _GoLiveScreenState extends ConsumerState<GoLiveScreen>
           .read(liveStreamRepositoryProvider)
           .sendGift(
             streamId: id,
-            userId: user.uid,
-            username:
-                user.displayName ?? user.email?.split('@').first ?? 'host',
-            photoUrl: user.photoURL,
-            giftName: gift.name,
-            emoji: gift.emoji,
-            points: gift.points,
+            giftId: gift.id,
           );
     } catch (error) {
       if (mounted) {
@@ -579,6 +766,120 @@ class _GoLiveScreenState extends ConsumerState<GoLiveScreen>
         );
       }
     }
+  }
+
+  void _showWatchingList() {
+    final id = _streamId;
+    if (id == null) return;
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => Container(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.7,
+        ),
+        padding: const EdgeInsets.only(top: 12),
+        decoration: BoxDecoration(
+          color: context.palette.surface,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 0, 10, 8),
+              child: Row(
+                children: [
+                  Text(
+                    'Watching now',
+                    style: TextStyle(
+                      color: context.palette.textPrimary,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    onPressed: () => Navigator.pop(sheetContext),
+                    icon: Icon(
+                      Icons.close_rounded,
+                      color: context.palette.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Flexible(
+              child: StreamBuilder<List<LiveViewer>>(
+                stream: _repo?.streamViewers(id),
+                builder: (context, snapshot) {
+                  if (snapshot.connectionState == ConnectionState.waiting) {
+                    return const Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Center(child: CircularProgressIndicator()),
+                    );
+                  }
+                  final viewers = snapshot.data ?? const <LiveViewer>[];
+                  if (viewers.isEmpty) {
+                    return Padding(
+                      padding: const EdgeInsets.all(28),
+                      child: Column(
+                        children: [
+                          Icon(
+                            Icons.remove_red_eye_outlined,
+                            size: 40,
+                            color: context.palette.textSecondary,
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            'No one is watching yet.',
+                            style: TextStyle(
+                              color: context.palette.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }
+                  return ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: viewers.length,
+                    itemBuilder: (context, index) {
+                      final v = viewers[index];
+                      return ListTile(
+                        leading: CircleAvatar(
+                          backgroundColor: _violet.withValues(alpha: 0.2),
+                          backgroundImage: v.photoUrl.isNotEmpty
+                              ? NetworkImage(v.photoUrl)
+                              : null,
+                          child: v.photoUrl.isEmpty
+                              ? const Icon(Icons.person, size: 18)
+                              : null,
+                        ),
+                        title: Text(
+                          v.displayName,
+                          style: TextStyle(color: context.palette.textPrimary),
+                        ),
+                        subtitle: v.username.isNotEmpty
+                            ? Text(
+                                '@${v.username}',
+                                style: TextStyle(
+                                  color: context.palette.textSecondary,
+                                ),
+                              )
+                            : null,
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
@@ -625,11 +926,44 @@ class _GoLiveScreenState extends ConsumerState<GoLiveScreen>
               child: Container(
                 color: const Color(0xFF241E42),
                 child: _rtc.localRenderer.srcObject == null
-                    ? const Center(
-                        child: Icon(
-                          Icons.videocam_rounded,
-                          color: Colors.white54,
-                          size: 60,
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.videocam_rounded,
+                                color: Colors.white54,
+                                size: 60,
+                              ),
+                              if (_cameraError != null) ...[
+                                const SizedBox(height: 10),
+                                Text(
+                                  _cameraError!,
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 12.5,
+                                    height: 1.4,
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                OutlinedButton.icon(
+                                  onPressed: _openPreview,
+                                  icon: const Icon(
+                                    Icons.refresh_rounded,
+                                    color: Colors.white,
+                                    size: 18,
+                                  ),
+                                  label: const Text(
+                                    'Retry camera',
+                                    style: TextStyle(color: Colors.white),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
                         ),
                       )
                     : LiveEffectLayer(
@@ -926,11 +1260,12 @@ class _GoLiveScreenState extends ConsumerState<GoLiveScreen>
                                 style: TextStyle(color: Colors.white),
                               ),
                             ),
-                          ],
-                        ),
-                      ),
-                    );
-                  }
+          ],
+        ),
+      ),
+    );
+  }
+
                   return LiveEffectLayer(
                     effect: activeEffect,
                     child: RTCVideoView(
@@ -985,6 +1320,19 @@ class _GoLiveScreenState extends ConsumerState<GoLiveScreen>
                     padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
                     child: Row(
                       children: [
+                        // Back arrow (top-left) — same as system back:
+                        // confirms ending the live broadcast.
+                        IconButton(
+                          onPressed: _confirmEndLive,
+                          style: IconButton.styleFrom(
+                            backgroundColor: Colors.black.withValues(
+                              alpha: 0.5,
+                            ),
+                            foregroundColor: Colors.white,
+                          ),
+                          icon: const Icon(Icons.arrow_back_rounded, size: 24),
+                        ),
+                        const SizedBox(width: 6),
                         Expanded(
                           child: Container(
                             padding: const EdgeInsets.symmetric(
@@ -1023,13 +1371,25 @@ class _GoLiveScreenState extends ConsumerState<GoLiveScreen>
                                           fontWeight: FontWeight.w700,
                                         ),
                                       ),
-                                      Text(
-                                        '$_displayViewerCount watching · $_likesCount likes · ${_formatDuration(_elapsedSeconds)}',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          color: Colors.white70,
-                                          fontSize: 10.5,
+                                      GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: _showWatchingList,
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            vertical: 2,
+                                          ),
+                                          child: Text(
+                                            '$_displayViewerCount watching · $_likesCount likes · ${_formatDuration(_elapsedSeconds)}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              color: Colors.white70,
+                                              fontSize: 10.5,
+                                              decoration: TextDecoration
+                                                  .underline,
+                                              decorationColor: Colors.white70,
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ],
@@ -1206,15 +1566,7 @@ class _GoLiveScreenState extends ConsumerState<GoLiveScreen>
                                   .read(liveStreamRepositoryProvider)
                                   .sendGift(
                                     streamId: streamId,
-                                    userId: currentUser.uid,
-                                    username:
-                                        currentUser.displayName ??
-                                        currentUser.email?.split('@').first ??
-                                        'host',
-                                    photoUrl: currentUser.photoURL,
-                                    giftName: gift.name,
-                                    emoji: gift.emoji,
-                                    points: gift.points,
+                                    giftId: gift.id,
                                   );
                             },
                             messages: messages
@@ -1233,31 +1585,10 @@ class _GoLiveScreenState extends ConsumerState<GoLiveScreen>
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 _liveActionColumnBtn(
-                                  icon: Icons.auto_awesome_rounded,
-                                  color: _accentViolet,
-                                  label: 'Effects',
-                                  onTap: _openEffectPicker,
-                                ),
-                                const SizedBox(height: 12),
-                                _liveActionColumnBtn(
-                                  icon: Icons.face_retouching_natural_rounded,
-                                  color: Colors.pinkAccent,
-                                  label: 'Beauty',
-                                  onTap: _openBeautyPanel,
-                                ),
-                                const SizedBox(height: 12),
-                                _liveActionColumnBtn(
                                   icon: Icons.cameraswitch_rounded,
                                   color: Colors.white,
                                   label: 'Flip',
-                                  onTap: () async {
-                                    final switched = await _rtc.switchCamera();
-                                    if (mounted && switched) {
-                                      setState(
-                                        () => _isFrontCamera = !_isFrontCamera,
-                                      );
-                                    }
-                                  },
+                                  onTap: _flipCamera,
                                 ),
                                 const SizedBox(height: 12),
                                 _liveActionColumnBtn(
@@ -1265,13 +1596,24 @@ class _GoLiveScreenState extends ConsumerState<GoLiveScreen>
                                       ? Icons.mic_off_rounded
                                       : Icons.mic_rounded,
                                   color: _micMuted
-                                      ? const Color(0xFFEF4444)
+                                      ? Colors.redAccent
                                       : Colors.white,
                                   label: _micMuted ? 'Muted' : 'Mic',
-                                  onTap: () {
-                                    final muted = _rtc.toggleMic();
-                                    setState(() => _micMuted = muted);
-                                  },
+                                  onTap: _toggleMic,
+                                ),
+                                const SizedBox(height: 12),
+                                _liveActionColumnBtn(
+                                  icon: Icons.auto_awesome_rounded,
+                                  color: const Color(0xFFB89AFF),
+                                  label: 'Effects',
+                                  onTap: _openEffectPicker,
+                                ),
+                                const SizedBox(height: 12),
+                                _liveActionColumnBtn(
+                                  icon: Icons.more_horiz_rounded,
+                                  color: Colors.white,
+                                  label: 'More',
+                                  onTap: _openMoreMenu,
                                 ),
                                 if (_allowGuests && streamId != null) ...[
                                   const SizedBox(height: 12),
@@ -1290,6 +1632,43 @@ class _GoLiveScreenState extends ConsumerState<GoLiveScreen>
                                   color: Colors.white,
                                   label: 'Share',
                                   onTap: _shareStream,
+                                ),
+                                const SizedBox(height: 12),
+                                _liveActionColumnBtn(
+                                  icon: Icons.mode_comment_rounded,
+                                  color: Colors.white,
+                                  label: 'Comments',
+                                  onTap: () {
+                                    final id = streamId;
+                                    if (id == null) return;
+                                    showTikTokLiveChatSheet(
+                                      context: context,
+                                      ref: ref,
+                                      streamId: id,
+                                      allowComments: _allowComments,
+                                      initialMessages: messages,
+                                      onCommentSent: (text) {
+                                        final currentUser = ref
+                                            .read(authRepositoryProvider)
+                                            .currentUser;
+                                        if (currentUser == null) return;
+                                        ref
+                                            .read(liveStreamRepositoryProvider)
+                                            .sendChatMessage(
+                                              streamId: id,
+                                              userId: currentUser.uid,
+                                              username:
+                                                  currentUser.displayName ??
+                                                  currentUser.email?.split(
+                                                    '@',
+                                                  ).first ??
+                                                  'host',
+                                              photoUrl: currentUser.photoURL,
+                                              text: text,
+                                            );
+                                      },
+                                    );
+                                  },
                                 ),
                                 if (_allowGifts) ...[
                                   const SizedBox(height: 12),
@@ -1519,10 +1898,24 @@ class LiveScheduleScreen extends ConsumerWidget {
                       ),
                     ),
                   )
-                : Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [for (final s in streams) _eventTile(context, s)],
-                  ),
+                : Builder(builder: (context) {
+                    final me =
+                        ref.read(authRepositoryProvider).currentUser?.uid;
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final s in streams)
+                          _eventTile(
+                            context,
+                            s,
+                            isOwner: me != null && s.hostUid == me,
+                            onStart: () => context.push(
+                              '/live/go?streamId=${s.id}',
+                            ),
+                          ),
+                      ],
+                    );
+                  }),
           ),
           const SizedBox(height: 20),
           SizedBox(
@@ -1633,7 +2026,15 @@ class LiveScheduleScreen extends ConsumerWidget {
     );
   }
 
-  Widget _eventTile(BuildContext context, LiveStreamModel s) => Container(
+  Widget _eventTile(
+    BuildContext context,
+    LiveStreamModel s, {
+    bool isOwner = false,
+    VoidCallback? onStart,
+  }) => InkWell(
+    onTap: isOwner ? onStart : null,
+    borderRadius: BorderRadius.circular(15),
+    child: Container(
     margin: const EdgeInsets.only(bottom: 10),
     padding: const EdgeInsets.all(13),
     decoration: BoxDecoration(
@@ -1677,22 +2078,38 @@ class LiveScheduleScreen extends ConsumerWidget {
             ],
           ),
         ),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          decoration: BoxDecoration(
-            color: const Color(0xFFF1ECFC),
-            borderRadius: BorderRadius.circular(9),
+        if (isOwner && onStart != null) ...[
+          const SizedBox(width: 8),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: _violet,
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              minimumSize: const Size(0, 34),
+            ),
+            onPressed: onStart,
+            icon: const Icon(Icons.play_arrow_rounded, size: 18),
+            label: const Text('Start', style: TextStyle(fontSize: 12)),
           ),
-          child: Text(
-            s.categoryDisplayName,
-            style: const TextStyle(
-              color: _violet,
-              fontSize: 10,
-              fontWeight: FontWeight.w700,
+        ] else ...[
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF1ECFC),
+              borderRadius: BorderRadius.circular(9),
+            ),
+            child: Text(
+              s.categoryDisplayName,
+              style: const TextStyle(
+                color: _violet,
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
-        ),
+        ],
       ],
+      ),
     ),
   );
 }

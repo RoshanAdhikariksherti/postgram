@@ -1,0 +1,14 @@
+{
+  "name": "postgram-firestore-rules-tests",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Firebase Emulator security-rules tests for the Postgram chat unread-counter fix.",
+  "scripts": {
+    "test": "firebase emulators:exec --only firestore --project demo-postgram \"node firestore.rules.test.mjs\""
+  },
+  "dependencies": {
+    "@firebase/rules-unit-testing": "^4.0.0",
+    "firebase": "^11.0.0"
+  }
+}

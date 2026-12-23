@@ -7,6 +7,14 @@ import 'package:postgram/features/authentication/repositories/auth_repository.da
 import 'package:postgram/features/channels/repositories/channel_repository.dart';
 import 'package:postgram/shared/models/channel_model.dart';
 
+/// Live set of channel ids the signed-in user is subscribed to, so the list can
+/// show an accurate Subscribe / Subscribed state per tile (and unsubscribe).
+final _subscribedChannelIdsProvider = StreamProvider.autoDispose
+    .family<Set<String>, String>((ref, uid) {
+  if (uid.isEmpty) return Stream.value(const <String>{});
+  return ref.watch(channelRepositoryProvider).streamSubscribedChannelIds(uid);
+});
+
 class ChannelsScreen extends ConsumerWidget {
   const ChannelsScreen({super.key});
 
@@ -142,20 +150,33 @@ class _ChannelTile extends ConsumerWidget {
 
   final ChannelModel channel;
 
-  Future<void> _subscribe(BuildContext context, WidgetRef ref) async {
+  Future<void> _toggleSubscribe(
+    BuildContext context,
+    WidgetRef ref,
+    bool subscribed,
+  ) async {
     final uid = ref.read(authRepositoryProvider).currentUser?.uid;
     if (uid == null) return;
     final messenger = ScaffoldMessenger.of(context);
     try {
-      await ref
-          .read(channelRepositoryProvider)
-          .subscribeChannel(channelId: channel.id, userUid: uid);
-      messenger.showSnackBar(
-        SnackBar(content: Text('Subscribed to ${channel.name}')),
-      );
+      if (subscribed) {
+        await ref
+            .read(channelRepositoryProvider)
+            .unsubscribeChannel(channelId: channel.id, userUid: uid);
+        messenger.showSnackBar(
+          SnackBar(content: Text('Unsubscribed from ${channel.name}')),
+        );
+      } else {
+        await ref
+            .read(channelRepositoryProvider)
+            .subscribeChannel(channelId: channel.id, userUid: uid);
+        messenger.showSnackBar(
+          SnackBar(content: Text('Subscribed to ${channel.name}')),
+        );
+      }
     } catch (error) {
       messenger.showSnackBar(
-        SnackBar(content: Text('Could not subscribe: $error')),
+        SnackBar(content: Text('Could not update subscription: $error')),
       );
     }
   }
@@ -166,6 +187,9 @@ class _ChannelTile extends ConsumerWidget {
     final theme = Theme.of(context);
     final c = channel;
     final hasPhoto = (c.photoUrl ?? '').isNotEmpty;
+    final uid = ref.watch(authRepositoryProvider).currentUser?.uid ?? '';
+    final subscribedIds = ref.watch(_subscribedChannelIdsProvider(uid)).valueOrNull;
+    final subscribed = subscribedIds != null && subscribedIds.contains(c.id);
 
     return InkWell(
       onTap: () => context.push('/channel/${c.id}'),
@@ -220,9 +244,20 @@ class _ChannelTile extends ConsumerWidget {
                 backgroundColor: p.subtle,
                 side: BorderSide(color: p.border),
               )
+            else if (subscribed)
+              OutlinedButton.icon(
+                onPressed: () => _toggleSubscribe(context, ref, true),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 36),
+                  foregroundColor: p.textSecondary,
+                  side: BorderSide(color: p.border),
+                ),
+                icon: const Icon(Icons.check_rounded, size: 16),
+                label: const Text('Subscribed'),
+              )
             else
               OutlinedButton(
-                onPressed: () => _subscribe(context, ref),
+                onPressed: () => _toggleSubscribe(context, ref, false),
                 style: OutlinedButton.styleFrom(
                   minimumSize: const Size(0, 36),
                   foregroundColor: p.brand,

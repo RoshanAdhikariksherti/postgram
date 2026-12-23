@@ -150,7 +150,8 @@ class _CallHistoryScreenState extends ConsumerState<CallHistoryScreen> {
                   return Center(
                     child: Padding(
                       padding: const EdgeInsets.all(28),
-                      child: Column(
+                      child: SingleChildScrollView(
+                        child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(Icons.call_outlined,
@@ -165,9 +166,10 @@ class _CallHistoryScreenState extends ConsumerState<CallHistoryScreen> {
                               'Choose a different date range or filter, or start a call.',
                               textAlign: TextAlign.center,
                               style: TextStyle(
-                                  color: palette.textMuted, fontSize: 12)),
-                        ],
-                      ),
+                                   color: palette.textMuted, fontSize: 12)),
+                         ],
+                       ),
+                     ),
                     ),
                   );
                 }

@@ -15,29 +15,101 @@ interface Room {
   peers: Map<string, Peer>; // peerId -> Peer
 }
 
+const GROUP_ROOM_PATTERN = /^group_[a-zA-Z0-9_-]{1,128}$/;
+const MAX_GROUP_CALL_PARTICIPANTS = 8;
+const MAX_SDP_LENGTH = 100_000;
+const MAX_ICE_LENGTH = 4_096;
+
+function safeReply(callback: unknown, payload: unknown): void {
+  if (typeof callback === 'function') {
+    callback(payload);
+  }
+}
+
+function readGroupSdp(value: unknown): { type: 'offer' | 'answer'; sdp: string } | null {
+  if (!value || typeof value !== 'object') return null;
+  const sdp = value as { type?: unknown; sdp?: unknown };
+  if (
+    (sdp.type !== 'offer' && sdp.type !== 'answer') ||
+    typeof sdp.sdp !== 'string' ||
+    sdp.sdp.length === 0 ||
+    sdp.sdp.length > MAX_SDP_LENGTH
+  ) {
+    return null;
+  }
+  return { type: sdp.type, sdp: sdp.sdp };
+}
+
+function readGroupIce(
+  value: unknown,
+): { candidate: string; sdpMid?: string; sdpMLineIndex?: number } | null {
+  if (!value || typeof value !== 'object') return null;
+  const ice = value as {
+    candidate?: unknown;
+    sdpMid?: unknown;
+    sdpMLineIndex?: unknown;
+  };
+  if (
+    typeof ice.candidate !== 'string' ||
+    ice.candidate.length === 0 ||
+    ice.candidate.length > MAX_ICE_LENGTH
+  ) {
+    return null;
+  }
+  return {
+    candidate: ice.candidate,
+    sdpMid: typeof ice.sdpMid === 'string' && ice.sdpMid.length <= 64 ? ice.sdpMid : undefined,
+    sdpMLineIndex:
+      typeof ice.sdpMLineIndex === 'number' && Number.isInteger(ice.sdpMLineIndex) && ice.sdpMLineIndex >= 0
+        ? ice.sdpMLineIndex
+        : undefined,
+  };
+}
+
 export class GroupCallSignalingManager {
   private rooms: Map<string, Room> = new Map(); // roomId -> Room
 
   constructor(private io: Server, private sfu: MediasoupSFUServer) {}
 
   public registerHandlers(socket: Socket, uid: string) {
-    socket.on('group:join', async ({ roomId }, callback) => {
+    socket.on('group:join', async (data, callback) => {
       try {
-        if (typeof roomId !== 'string' || !roomId.startsWith('group_')) {
-          return callback({ error: 'Invalid group-call room.' });
+        const roomId = data?.roomId;
+        if (typeof roomId !== 'string' || !GROUP_ROOM_PATTERN.test(roomId)) {
+          return safeReply(callback, { error: 'Invalid group-call room.' });
         }
         const groupId = roomId.substring('group_'.length);
         const groupDoc = await admin.firestore().collection('groups').doc(groupId).get();
         const memberUids = groupDoc.data()?.memberUids;
         if (!groupDoc.exists || !Array.isArray(memberUids) || !memberUids.includes(uid)) {
-          return callback({ error: 'Only group members may join this call.' });
+          return safeReply(callback, { error: 'Only group members may join this call.' });
         }
         let room = this.rooms.get(roomId);
         let router: Router | null = room?.router ?? null;
         if (!room) {
-          router = await this.sfu.getOrCreateRouter(roomId);
+          if (this.sfu.isReady()) {
+            try {
+              router = await this.sfu.getOrCreateRouter(roomId);
+            } catch {
+              router = null;
+            }
+          }
           room = { router, peers: new Map() };
           this.rooms.set(roomId, room);
+        }
+
+        if (!room.peers.has(uid) && room.peers.size >= MAX_GROUP_CALL_PARTICIPANTS) {
+          return safeReply(callback, { error: 'This group call is full.' });
+        }
+
+        // If the same user rejoins from a new socket, cleanly close the stale peer.
+        const existingPeer = room.peers.get(uid);
+        if (existingPeer && existingPeer.socket.id !== socket.id) {
+          for (const transport of existingPeer.transports.values()) transport.close();
+          for (const producer of existingPeer.producers.values()) producer.close();
+          for (const consumer of existingPeer.consumers.values()) consumer.close();
+          existingPeer.socket.leave(roomId);
+          room.peers.delete(uid);
         }
 
         const peerUids = [...room.peers.keys()].filter(peerUid => peerUid !== uid);
@@ -52,24 +124,25 @@ export class GroupCallSignalingManager {
         // Notify others in room
         socket.to(roomId).emit('group:peer-joined', { uid });
 
-        // Return router RTP capabilities to client
-        callback({
+        // Return router RTP capabilities to client (or fall back to mesh)
+        safeReply(callback, {
           rtpCapabilities: router?.rtpCapabilities ?? null,
           transportMode: router ? 'sfu' : 'mesh',
           peerUids,
         });
       } catch (e: any) {
-        callback({ error: e.message });
+        safeReply(callback, { error: 'Could not join group call.' });
       }
     });
 
-    socket.on('group:create-transport', async ({ roomId, producing }, callback) => {
+    socket.on('group:create-transport', async (data, callback) => {
       try {
-        const room = this.rooms.get(roomId);
-        if (!room) return callback({ error: 'Room not found' });
-        if (!room.router) return callback({ error: 'SFU transport is unavailable; use the mesh media path.' });
+        const roomId = data?.roomId;
+        const room = typeof roomId === 'string' ? this.rooms.get(roomId) : undefined;
+        if (!room) return safeReply(callback, { error: 'Room not found' });
+        if (!room.router) return safeReply(callback, { error: 'SFU transport is unavailable; use the mesh media path.' });
         const peer = room.peers.get(uid);
-        if (!peer) return callback({ error: 'Peer not found' });
+        if (!peer || peer.socket.id !== socket.id) return safeReply(callback, { error: 'Peer not found' });
 
         const transport = await room.router.createWebRtcTransport({
           listenIps: [{ ip: '0.0.0.0', announcedIp: process.env.ANNOUNCED_IP || '127.0.0.1' }],
@@ -87,43 +160,48 @@ export class GroupCallSignalingManager {
           }
         });
 
-        callback({
+        safeReply(callback, {
           id: transport.id,
           iceParameters: transport.iceParameters,
           iceCandidates: transport.iceCandidates,
           dtlsParameters: transport.dtlsParameters,
         });
-      } catch (e: any) {
-        callback({ error: e.message });
+      } catch {
+        safeReply(callback, { error: 'Failed to create transport.' });
       }
     });
 
-    socket.on('group:connect-transport', async ({ roomId, transportId, dtlsParameters }, callback) => {
+    socket.on('group:connect-transport', async (data, callback) => {
       try {
-        const room = this.rooms.get(roomId);
-        if (!room) return callback({ error: 'Room not found' });
-        if (!room.router) return callback({ error: 'SFU transport is unavailable; use the mesh media path.' });
+        const { roomId, transportId, dtlsParameters } = data ?? {};
+        const room = typeof roomId === 'string' ? this.rooms.get(roomId) : undefined;
+        if (!room) return safeReply(callback, { error: 'Room not found' });
+        if (!room.router) return safeReply(callback, { error: 'SFU transport is unavailable; use the mesh media path.' });
         const peer = room.peers.get(uid);
-        if (!peer) return callback({ error: 'Peer not found' });
-        const transport = peer.transports.get(transportId);
-        if (!transport) return callback({ error: 'Transport not found' });
+        if (!peer || peer.socket.id !== socket.id) return safeReply(callback, { error: 'Peer not found' });
+        const transport = typeof transportId === 'string' ? peer.transports.get(transportId) : undefined;
+        if (!transport) return safeReply(callback, { error: 'Transport not found' });
 
         await transport.connect({ dtlsParameters });
-        callback({ success: true });
-      } catch (e: any) {
-        callback({ error: e.message });
+        safeReply(callback, { success: true });
+      } catch {
+        safeReply(callback, { error: 'Failed to connect transport.' });
       }
     });
 
-    socket.on('group:produce', async ({ roomId, transportId, kind, rtpParameters }, callback) => {
+    socket.on('group:produce', async (data, callback) => {
       try {
-        const room = this.rooms.get(roomId);
-        if (!room) return callback({ error: 'Room not found' });
-        if (!room.router) return callback({ error: 'SFU transport is unavailable; use the mesh media path.' });
+        const { roomId, transportId, kind, rtpParameters } = data ?? {};
+        if (kind !== 'audio' && kind !== 'video') {
+          return safeReply(callback, { error: 'Invalid media kind.' });
+        }
+        const room = typeof roomId === 'string' ? this.rooms.get(roomId) : undefined;
+        if (!room) return safeReply(callback, { error: 'Room not found' });
+        if (!room.router) return safeReply(callback, { error: 'SFU transport is unavailable; use the mesh media path.' });
         const peer = room.peers.get(uid);
-        if (!peer) return callback({ error: 'Peer not found' });
-        const transport = peer.transports.get(transportId);
-        if (!transport) return callback({ error: 'Transport not found' });
+        if (!peer || peer.socket.id !== socket.id) return safeReply(callback, { error: 'Peer not found' });
+        const transport = typeof transportId === 'string' ? peer.transports.get(transportId) : undefined;
+        if (!transport) return safeReply(callback, { error: 'Transport not found' });
 
         const producer = await transport.produce({ kind, rtpParameters });
         peer.producers.set(producer.id, producer);
@@ -136,24 +214,25 @@ export class GroupCallSignalingManager {
         // Notify other peers in room about new producer
         socket.to(roomId).emit('group:new-producer', { producerId: producer.id, producerUid: uid, kind });
 
-        callback({ id: producer.id });
-      } catch (e: any) {
-        callback({ error: e.message });
+        safeReply(callback, { id: producer.id });
+      } catch {
+        safeReply(callback, { error: 'Failed to produce media.' });
       }
     });
 
-    socket.on('group:consume', async ({ roomId, transportId, producerId, rtpCapabilities }, callback) => {
+    socket.on('group:consume', async (data, callback) => {
       try {
-        const room = this.rooms.get(roomId);
-        if (!room) return callback({ error: 'Room not found' });
-        if (!room.router) return callback({ error: 'SFU transport is unavailable; use the mesh media path.' });
+        const { roomId, transportId, producerId, rtpCapabilities } = data ?? {};
+        const room = typeof roomId === 'string' ? this.rooms.get(roomId) : undefined;
+        if (!room) return safeReply(callback, { error: 'Room not found' });
+        if (!room.router) return safeReply(callback, { error: 'SFU transport is unavailable; use the mesh media path.' });
         const peer = room.peers.get(uid);
-        if (!peer) return callback({ error: 'Peer not found' });
-        const transport = peer.transports.get(transportId);
-        if (!transport) return callback({ error: 'Transport not found' });
+        if (!peer || peer.socket.id !== socket.id) return safeReply(callback, { error: 'Peer not found' });
+        const transport = typeof transportId === 'string' ? peer.transports.get(transportId) : undefined;
+        if (!transport) return safeReply(callback, { error: 'Transport not found' });
 
-        if (!room.router.canConsume({ producerId, rtpCapabilities })) {
-          return callback({ error: 'Cannot consume producer' });
+        if (typeof producerId !== 'string' || !room.router.canConsume({ producerId, rtpCapabilities })) {
+          return safeReply(callback, { error: 'Cannot consume producer' });
         }
 
         const consumer = await transport.consume({
@@ -175,50 +254,57 @@ export class GroupCallSignalingManager {
           socket.emit('group:producer-closed', { producerId });
         });
 
-        callback({
+        safeReply(callback, {
           id: consumer.id,
           producerId,
           kind: consumer.kind,
           rtpParameters: consumer.rtpParameters,
         });
-      } catch (e: any) {
-        callback({ error: e.message });
+      } catch {
+        safeReply(callback, { error: 'Failed to consume media.' });
       }
     });
 
-    socket.on('group:resume-consumer', async ({ roomId, consumerId }, callback) => {
+    socket.on('group:resume-consumer', async (data, callback) => {
       try {
-        const room = this.rooms.get(roomId);
-        if (!room) return callback({ error: 'Room not found' });
-        if (!room.router) return callback({ error: 'SFU transport is unavailable; use the mesh media path.' });
+        const { roomId, consumerId } = data ?? {};
+        const room = typeof roomId === 'string' ? this.rooms.get(roomId) : undefined;
+        if (!room) return safeReply(callback, { error: 'Room not found' });
+        if (!room.router) return safeReply(callback, { error: 'SFU transport is unavailable; use the mesh media path.' });
         const peer = room.peers.get(uid);
-        if (!peer) return callback({ error: 'Peer not found' });
-        const consumer = peer.consumers.get(consumerId);
-        if (!consumer) return callback({ error: 'Consumer not found' });
+        if (!peer || peer.socket.id !== socket.id) return safeReply(callback, { error: 'Peer not found' });
+        const consumer = typeof consumerId === 'string' ? peer.consumers.get(consumerId) : undefined;
+        if (!consumer) return safeReply(callback, { error: 'Consumer not found' });
 
         await consumer.resume();
-        callback({ success: true });
-      } catch (e: any) {
-        callback({ error: e.message });
+        safeReply(callback, { success: true });
+      } catch {
+        safeReply(callback, { error: 'Failed to resume consumer.' });
       }
     });
 
-    socket.on('group:mesh-offer', ({ roomId, targetUid, sdp }) => {
-      this.relayGroupSignal(socket, uid, roomId, targetUid, 'group:mesh-offer', { sdp });
+    socket.on('group:mesh-offer', (data) => {
+      const sdp = readGroupSdp(data?.sdp);
+      if (!sdp) return;
+      this.relayGroupSignal(socket, uid, data?.roomId, data?.targetUid, 'group:mesh-offer', { sdp });
     });
-    socket.on('group:mesh-answer', ({ roomId, targetUid, sdp }) => {
-      this.relayGroupSignal(socket, uid, roomId, targetUid, 'group:mesh-answer', { sdp });
+    socket.on('group:mesh-answer', (data) => {
+      const sdp = readGroupSdp(data?.sdp);
+      if (!sdp) return;
+      this.relayGroupSignal(socket, uid, data?.roomId, data?.targetUid, 'group:mesh-answer', { sdp });
     });
-    socket.on('group:mesh-ice', ({ roomId, targetUid, candidate }) => {
-      this.relayGroupSignal(socket, uid, roomId, targetUid, 'group:mesh-ice', { candidate });
+    socket.on('group:mesh-ice', (data) => {
+      const candidate = readGroupIce(data?.candidate);
+      if (!candidate) return;
+      this.relayGroupSignal(socket, uid, data?.roomId, data?.targetUid, 'group:mesh-ice', { candidate });
     });
 
-    socket.on('group:leave', ({ roomId }) => {
-      if (typeof roomId === 'string') this.leaveRoom(socket, uid, roomId);
+    socket.on('group:leave', (data) => {
+      if (typeof data?.roomId === 'string') this.leaveRoom(socket, uid, data.roomId);
     });
 
     socket.on('disconnect', () => {
-      for (const [roomId, room] of this.rooms.entries()) {
+      for (const [roomId, room] of [...this.rooms.entries()]) {
         if (room.peers.has(uid)) {
           this.leaveRoom(socket, uid, roomId);
         }
@@ -234,14 +320,12 @@ export class GroupCallSignalingManager {
     event: 'group:mesh-offer' | 'group:mesh-answer' | 'group:mesh-ice',
     payload: { sdp?: unknown; candidate?: unknown },
   ) {
-    if (typeof roomId !== 'string' || typeof targetUid !== 'string') return;
+    if (typeof roomId !== 'string' || typeof targetUid !== 'string' || targetUid === uid) return;
     const room = this.rooms.get(roomId);
     if (!room) return;
     const sender = room.peers.get(uid);
     const target = room.peers.get(targetUid);
     if (!sender || !target || sender.socket.id !== socket.id) return;
-    if (payload.sdp !== undefined && typeof payload.sdp !== 'object') return;
-    if (payload.candidate !== undefined && typeof payload.candidate !== 'object') return;
     target.socket.emit(event, { roomId, fromUid: uid, ...payload });
   }
 
@@ -256,7 +340,9 @@ export class GroupCallSignalingManager {
     socket.leave(roomId);
     socket.to(roomId).emit('group:peer-left', { uid });
     if (room.peers.size === 0) {
-      room.router?.close();
+      if (room.router) {
+        this.sfu.removeRouter(roomId);
+      }
       this.rooms.delete(roomId);
     }
   }

@@ -8,6 +8,7 @@ import 'package:postgram/core/theme/design_tokens.dart';
 import 'package:postgram/core/widgets/avatar_widget.dart';
 import 'package:postgram/features/followers/repositories/follow_repository.dart';
 import 'package:postgram/features/hashtags/repositories/hashtag_repository.dart';
+import 'package:postgram/features/settings/repositories/feed_preferences_repository.dart';
 import 'package:postgram/shared/models/user_profile.dart';
 import 'models/feed_filter.dart';
 import 'providers/feed_filter_provider.dart';
@@ -49,6 +50,24 @@ class _FilterFeedScreenState extends ConsumerState<FilterFeedScreen> {
       final next = _searchController.text.trim().toLowerCase();
       if (next != _search) setState(() => _search = next);
     });
+    _restorePersistedFilter();
+  }
+
+  /// Seeds the provider with the last applied (persisted) filter so the
+  /// screen opens showing the user's actual current filters.
+  Future<void> _restorePersistedFilter() async {
+    final repository = ref.read(feedPreferencesRepositoryProvider);
+    final saved = await repository.getFeedFilter();
+    if (saved == null || !mounted) return;
+    try {
+      final filter = FeedFilter.fromMap(saved);
+      final current = ref.read(feedFilterProvider);
+      if (current != filter && mounted) {
+        ref.read(feedFilterProvider.notifier).applyFilter(filter);
+      }
+    } on ArgumentError {
+      // Unknown enum names from older builds — ignore and keep defaults.
+    }
   }
 
   @override
@@ -58,12 +77,22 @@ class _FilterFeedScreenState extends ConsumerState<FilterFeedScreen> {
     super.dispose();
   }
 
-  void _applyFilters() {
-    _snack('Filters applied to your feed.');
-    if (context.canPop()) {
-      context.pop();
-    } else {
-      context.go('/home');
+  Future<void> _applyFilters() async {
+    final filter = ref.read(feedFilterProvider);
+    try {
+      await ref
+          .read(feedPreferencesRepositoryProvider)
+          .saveFeedFilter(filter.toMap());
+      _snack('Filters applied to your feed.');
+    } catch (_) {
+      _snack('Could not save your filters. Check your connection.');
+    }
+    if (mounted) {
+      if (context.canPop()) {
+        context.pop();
+      } else {
+        context.go('/home');
+      }
     }
   }
 

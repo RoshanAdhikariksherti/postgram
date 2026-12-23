@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:postgram/core/utils/constants.dart' hide AppColors;
 import 'package:postgram/core/widgets/postgram_ui_kit.dart';
 import 'package:postgram/features/authentication/widgets/auth_ui.dart';
 import 'package:postgram/core/effects/aurora_background.dart';
@@ -63,13 +65,16 @@ class WelcomeScreen extends StatelessWidget {
                                   ),
                                 ),
                                 const SizedBox(width: 8),
-                                Text(
-                                  'Postgram',
-                                  style: TextStyle(
-                                    fontSize: 22,
-                                    fontWeight: FontWeight.w800,
-                                    letterSpacing: -0.5,
-                                    color: context.palette.textPrimary,
+                                Flexible(
+                                  child: Text(
+                                    'Postgram',
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: -0.5,
+                                      color: context.palette.textPrimary,
+                                    ),
                                   ),
                                 ),
                               ],
@@ -131,7 +136,13 @@ class WelcomeScreen extends StatelessWidget {
                               width: double.infinity,
                               height: 52,
                               child: OutlinedButton(
-                                onPressed: () => context.go('/login'),
+                                onPressed: () async {
+                                  final prefs =
+                                      await SharedPreferences.getInstance();
+                                  await prefs.setBool(
+                                      AppConstants.prefsOnboardingKey, true);
+                                  if (context.mounted) context.go('/login');
+                                },
                                 style: OutlinedButton.styleFrom(
                                   backgroundColor: context.palette.surface,
                                   foregroundColor: context.palette.textPrimary,

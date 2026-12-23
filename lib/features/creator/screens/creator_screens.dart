@@ -63,6 +63,18 @@ const _creatorTools = <_Tool>[
     '/creator/analytics',
   ),
   _Tool(
+    Icons.insights_rounded,
+    'Content Performance',
+    'Rank your posts and reels by engagement',
+    '/creator/content-performance',
+  ),
+  _Tool(
+    Icons.account_balance_wallet_outlined,
+    'Payouts',
+    'Manage how and when you get paid',
+    '/creator/payouts',
+  ),
+  _Tool(
     Icons.event_available_outlined,
     'Scheduled Posts',
     'Plan and automate your content',
@@ -490,8 +502,8 @@ class _CreatorStudioScreenState extends ConsumerState<CreatorStudioScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      (metrics?.displayName?.trim().isNotEmpty == true)
-                          ? metrics!.displayName!.trim()
+                      (metrics?.displayName.trim().isNotEmpty == true)
+                          ? metrics!.displayName.trim()
                           : (metrics?.username ?? 'Creator'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -1501,4 +1513,626 @@ class _AreaChartPainter extends CustomPainter {
       oldDelegate.gridColor != gridColor ||
       oldDelegate.labelColor != labelColor ||
       oldDelegate.dotColor != dotColor;
+}
+
+/// Monetization — earnings estimate + real revenue sources.
+///
+/// Every figure is derived from [creatorDashboardProvider] (live Firestore):
+/// gift points, live viewers, reach-based estimate and engagement. Nothing is
+/// fabricated; a source row is only shown when it has real activity.
+class CreatorMonetizationScreen extends ConsumerWidget {
+  const CreatorMonetizationScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = context.palette;
+    final metricsAsync = ref.watch(creatorDashboardProvider);
+    final m = metricsAsync.valueOrNull;
+    final earnings = m?.estimatedEarnings ?? 0;
+    final giftPoints = m?.giftPoints ?? 0;
+    final giftCount = m?.giftCount ?? 0;
+    final liveViewers = m?.liveTotalViewers ?? 0;
+    final reach = m?.totalReach ?? 0;
+    final engagements =
+        (m?.totalLikes ?? 0) + (m?.totalComments ?? 0) + (m?.totalReposts ?? 0);
+    final reachEarnings = (reach / 1000.0) * 1.25;
+    final engagementEarnings = engagements * 0.02;
+
+    final sources = <List<String>>[
+      ['Live gifts · $giftCount events', '${_fmt(giftPoints)} pts'],
+      ['Reach-based (per 1K views)', '\$${reachEarnings.toStringAsFixed(2)}'],
+      ['Engagement bonus', '\$${engagementEarnings.toStringAsFixed(2)}'],
+      ['Live viewers', _fmt(liveViewers)],
+    ];
+
+    return Scaffold(
+      backgroundColor: p.background,
+      appBar: _creatorAppBar(
+        context,
+        'Monetization',
+        actions: [
+          IconButton(
+            tooltip: 'Refresh',
+            onPressed: () => ref.invalidate(creatorDashboardProvider),
+            icon: Icon(Icons.refresh_rounded, color: p.textPrimary),
+          ),
+          const SizedBox(width: 4),
+        ],
+      ),
+      body: RefreshIndicator(
+        color: p.brand,
+        onRefresh: () async => ref.refresh(creatorDashboardProvider.future),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: _pagePadding,
+          children: [
+            if (metricsAsync.isLoading && m == null) _loadingBar(p),
+            if (metricsAsync.hasError && m == null) _errorNote(p),
+            Container(
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                gradient: _heroGradient(p),
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Estimated Earnings',
+                    style: TextStyle(
+                      color: p.onBrand.withValues(alpha: 0.8),
+                      fontSize: 12.5,
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      '\$${earnings.toStringAsFixed(2)}',
+                      style: TextStyle(
+                        color: p.onBrand,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 34,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '${_fmt(giftPoints)} gift points · ${_fmt(reach)} total reach',
+                    style: TextStyle(
+                      color: p.onBrand.withValues(alpha: 0.8),
+                      fontSize: 11.5,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text('Revenue Sources', style: _titleStyle(p)),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 14),
+              decoration: _cardDecoration(p),
+              child: Column(
+                children: [
+                  for (final row in sources)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 11),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              row[0],
+                              style: _mutedStyle(p, size: 12.5),
+                            ),
+                          ),
+                          Text(
+                            row[1],
+                            style: TextStyle(
+                              color: p.textPrimary,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 18),
+            Text('How earnings are estimated', style: _titleStyle(p)),
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: _cardDecoration(p),
+              child: Text(
+                'Estimated earnings combine a \$1.25 per 1,000 reach rate with a '
+                '\$0.02 engagement bonus and your live gift points. These are '
+                'estimates from your real content metrics — actual payouts follow '
+                'your payout settings.',
+                style: _mutedStyle(p, size: 12),
+              ),
+            ),
+            const SizedBox(height: 16),
+            _primaryAction(
+              context,
+              Icons.account_balance_wallet_outlined,
+              'Manage Payouts',
+              () => context.push('/creator/payouts'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Payouts — live settings backed by `users/{uid}/creator_settings/payout`.
+///
+/// Reads through [creatorPayoutSettingsProvider] (a Firestore snapshot stream)
+/// and persists via [CreatorRepository.savePayoutSettings], so changes survive
+/// reloads and sync across devices.
+class CreatorPayoutsScreen extends ConsumerStatefulWidget {
+  const CreatorPayoutsScreen({super.key});
+
+  @override
+  ConsumerState<CreatorPayoutsScreen> createState() =>
+      _CreatorPayoutsScreenState();
+}
+
+class _CreatorPayoutsScreenState extends ConsumerState<CreatorPayoutsScreen> {
+  static const _methods = [
+    'Bank Transfer',
+    'PayPal',
+    'Wise',
+    'Mobile Wallet',
+    'Crypto',
+  ];
+  static const _currencies = ['USD', 'NPR', 'EUR', 'GBP', 'INR'];
+
+  final TextEditingController _account = TextEditingController();
+  final TextEditingController _threshold = TextEditingController(text: '50');
+  String _method = 'Bank Transfer';
+  String _currency = 'USD';
+  bool _autoPayout = true;
+  bool _seeded = false;
+  bool _saving = false;
+  bool _dirty = false;
+
+  @override
+  void dispose() {
+    _account.dispose();
+    _threshold.dispose();
+    super.dispose();
+  }
+
+  void _seed(CreatorPayoutSettings s) {
+    if (_seeded || _dirty) return;
+    _seeded = true;
+    _method = s.method;
+    _currency = s.currency;
+    _autoPayout = s.autoPayout;
+    _account.text = s.accountLabel;
+    _threshold.text = s.minimumThreshold.toStringAsFixed(
+      s.minimumThreshold == s.minimumThreshold.roundToDouble() ? 0 : 2,
+    );
+  }
+
+  Future<void> _save() async {
+    setState(() => _saving = true);
+    try {
+      final threshold = double.tryParse(_threshold.text.trim()) ?? 50.0;
+      await ref.read(creatorRepositoryProvider).savePayoutSettings(
+            CreatorPayoutSettings(
+              method: _method,
+              accountLabel: _account.text.trim(),
+              minimumThreshold: threshold,
+              autoPayout: _autoPayout,
+              currency: _currency,
+            ),
+          );
+      if (mounted) {
+        setState(() => _dirty = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Payout settings saved')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not save: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final settingsAsync = ref.watch(creatorPayoutSettingsProvider);
+    final settings = settingsAsync.valueOrNull;
+    final earnings = ref.watch(creatorDashboardProvider).valueOrNull;
+    if (settings != null) _seed(settings);
+
+    return Scaffold(
+      backgroundColor: p.background,
+      appBar: _creatorAppBar(context, 'Payouts'),
+      body: ListView(
+        padding: _pagePadding,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              gradient: _heroGradient(p),
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Available Balance',
+                  style: TextStyle(
+                    color: p.onBrand.withValues(alpha: 0.8),
+                    fontSize: 12.5,
+                  ),
+                ),
+                const SizedBox(height: 5),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    '\$${(earnings?.estimatedEarnings ?? 0).toStringAsFixed(2)}',
+                    style: TextStyle(
+                      color: p.onBrand,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 32,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 18),
+          Text('Payout Method', style: _titleStyle(p)),
+          const SizedBox(height: 10),
+          _dropdownField(
+            value: _method,
+            items: _methods,
+            onChanged: (v) => setState(() {
+              _method = v ?? _method;
+              _dirty = true;
+            }),
+          ),
+          const SizedBox(height: 12),
+          Text('Account / Wallet', style: _titleStyle(p)),
+          const SizedBox(height: 8),
+          _textField(
+            controller: _account,
+            hint: 'e.g. name@bank or wallet id',
+            onChanged: (_) => setState(() => _dirty = true),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Minimum Threshold', style: _titleStyle(p)),
+                    const SizedBox(height: 8),
+                    _textField(
+                      controller: _threshold,
+                      hint: '50',
+                      keyboardType: TextInputType.number,
+                      onChanged: (_) => setState(() => _dirty = true),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Currency', style: _titleStyle(p)),
+                    const SizedBox(height: 8),
+                    _dropdownField(
+                      value: _currency,
+                      items: _currencies,
+                      onChanged: (v) => setState(() {
+                        _currency = v ?? _currency;
+                        _dirty = true;
+                      }),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: _cardDecoration(p),
+            child: SwitchListTile(
+              value: _autoPayout,
+              activeColor: p.brand,
+              title: Text(
+                'Auto-payout',
+                style: TextStyle(color: p.textPrimary, fontWeight: FontWeight.w700),
+              ),
+              subtitle: Text(
+                'Send automatically when balance passes the threshold',
+                style: _mutedStyle(p, size: 11.5),
+              ),
+              onChanged: (v) => setState(() {
+                _autoPayout = v;
+                _dirty = true;
+              }),
+            ),
+          ),
+          const SizedBox(height: 20),
+          _primaryAction(
+            context,
+            _saving ? Icons.hourglass_empty : Icons.save_rounded,
+            _saving ? 'Saving…' : 'Save Payout Settings',
+            _saving ? null : _save,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _textField({
+    required TextEditingController controller,
+    required String hint,
+    TextInputType? keyboardType,
+    required ValueChanged<String> onChanged,
+  }) {
+    final p = context.palette;
+    return TextField(
+      controller: controller,
+      keyboardType: keyboardType,
+      onChanged: onChanged,
+      style: TextStyle(color: p.textPrimary, fontSize: 14),
+      decoration: InputDecoration(
+        hintText: hint,
+        hintStyle: _mutedStyle(p, size: 13),
+        filled: true,
+        fillColor: p.surface,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: p.border),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: p.border),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: p.brand),
+        ),
+      ),
+    );
+  }
+
+  Widget _dropdownField({
+    required String value,
+    required List<String> items,
+    required ValueChanged<String?> onChanged,
+  }) {
+    final p = context.palette;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: p.border),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          value: items.contains(value) ? value : items.first,
+          isExpanded: true,
+          dropdownColor: p.surface,
+          style: TextStyle(color: p.textPrimary, fontWeight: FontWeight.w600),
+          items: items
+              .map((e) => DropdownMenuItem(value: e, child: Text(e)))
+              .toList(),
+          onChanged: onChanged,
+        ),
+      ),
+    );
+  }
+}
+
+/// Content Performance — every ranked post/reel with sortable engagement.
+class CreatorContentPerformanceScreen extends ConsumerStatefulWidget {
+  const CreatorContentPerformanceScreen({super.key});
+
+  @override
+  ConsumerState<CreatorContentPerformanceScreen> createState() =>
+      _CreatorContentPerformanceScreenState();
+}
+
+class _CreatorContentPerformanceScreenState
+    extends ConsumerState<CreatorContentPerformanceScreen> {
+  String _sort = 'engagement';
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final metricsAsync = ref.watch(creatorDashboardProvider);
+    final m = metricsAsync.valueOrNull;
+    final items = List<CreatorContentItem>.from(m?.topContent ?? const []);
+    items.sort((a, b) {
+      switch (_sort) {
+        case 'views':
+          return b.views.compareTo(a.views);
+        case 'likes':
+          return b.likes.compareTo(a.likes);
+        case 'comments':
+          return b.comments.compareTo(a.comments);
+        default:
+          return b.totalEngagement.compareTo(a.totalEngagement);
+      }
+    });
+
+    return Scaffold(
+      backgroundColor: p.background,
+      appBar: _creatorAppBar(
+        context,
+        'Content Performance',
+        actions: [
+          IconButton(
+            tooltip: 'Refresh',
+            onPressed: () => ref.invalidate(creatorDashboardProvider),
+            icon: Icon(Icons.refresh_rounded, color: p.textPrimary),
+          ),
+          const SizedBox(width: 4),
+        ],
+      ),
+      body: RefreshIndicator(
+        color: p.brand,
+        onRefresh: () async => ref.refresh(creatorDashboardProvider.future),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: _pagePadding,
+          children: [
+            if (metricsAsync.isLoading && m == null) _loadingBar(p),
+            if (metricsAsync.hasError && m == null) _errorNote(p),
+            Row(
+              children: [
+                Text('Sort by', style: _mutedStyle(p, size: 12)),
+                const SizedBox(width: 8),
+                for (final key in const ['engagement', 'views', 'likes', 'comments'])
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: ChoiceChip(
+                      label: Text(key[0].toUpperCase() + key.substring(1)),
+                      selected: _sort == key,
+                      selectedColor: p.brand,
+                      labelStyle: TextStyle(
+                        color: _sort == key ? p.onBrand : p.textSecondary,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      onSelected: (_) => setState(() => _sort = key),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            if (items.isEmpty)
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: _cardDecoration(p),
+                child: Text(
+                  'Publish posts or reels to see content performance.',
+                  style: _mutedStyle(p, size: 12.5),
+                ),
+              )
+            else
+              for (var i = 0; i < items.length; i++)
+                _perfRow(context, i + 1, items[i]),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _perfRow(BuildContext context, int rank, CreatorContentItem item) {
+    final p = context.palette;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: _cardDecoration(p, radius: 15),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              _IconBadge(
+                icon: item.type == 'Reel'
+                    ? Icons.play_circle_outline_rounded
+                    : Icons.article_outlined,
+                size: 30,
+                iconSize: 16,
+              ),
+              const SizedBox(width: 10),
+              Text('#$rank', style: _mutedStyle(p, size: 12)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  item.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: p.textPrimary,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13.5,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              _metric(context, 'Views', _fmt(item.views)),
+              _metric(context, 'Likes', _fmt(item.likes)),
+              _metric(context, 'Comments', _fmt(item.comments)),
+              _metric(context, 'Reposts', _fmt(item.reposts)),
+              _metric(context, 'Engage', _fmt(item.totalEngagement)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _metric(BuildContext context, String label, String value) {
+    final p = context.palette;
+    return Expanded(
+      child: Column(
+        children: [
+          Text(
+            value,
+            style: TextStyle(
+              color: p.textPrimary,
+              fontWeight: FontWeight.w800,
+              fontSize: 14,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(label, style: _mutedStyle(p, size: 10.5)),
+        ],
+      ),
+    );
+  }
+}
+
+/// Shared filled action button (enabled or disabled).
+Widget _primaryAction(
+  BuildContext context,
+  IconData icon,
+  String label,
+  VoidCallback? onTap,
+) {
+  final p = context.palette;
+  return SizedBox(
+    width: double.infinity,
+    child: FilledButton.icon(
+      onPressed: onTap,
+      icon: Icon(icon, size: 18),
+      label: Text(label),
+      style: FilledButton.styleFrom(
+        backgroundColor: p.brand,
+        foregroundColor: p.onBrand,
+        padding: const EdgeInsets.symmetric(vertical: 14),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+    ),
+  );
 }

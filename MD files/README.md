@@ -1,144 +1,90 @@
-# Postgram - Flutter Social Media App
+# Postgram
 
-A Flutter application that implements the Postgram social media feed UI with posts, user profiles, and navigation.
+A cross-platform social media application built with **Flutter + Riverpod**, backed by **Firebase** (Auth, Firestore, Cloud Messaging, Cloud Functions) with **Cloudinary** media storage and a custom **Node.js + TypeScript WebRTC** backend (Socket.IO signaling, mediasoup SFU, coturn STUN/TURN) for real-time calling and live streaming.
 
-## Project Structure
+> This file was rewritten on **2026-12-22**. The previous version described an early 5-screen UI prototype and was entirely out of date. For verified current implementation status, see the [`audit_reports/`](../audit_reports/) system and [`docs/README.md`](../docs/README.md).
+
+## At a glance (verified 2026-12-22)
+
+| Metric | Value |
+|---|---:|
+| Dart files in `lib/` | 666 |
+| Unique `*Screen` classes | 267 |
+| Registered `GoRoute`s | 297 |
+| Feature modules (`lib/features/`) | 49 |
+| `firestore.rules` | ~3,479 lines |
+| `firestore.indexes.json` | ~1,008 lines |
+
+## Technology stack
+
+- **Client:** Flutter (Dart SDK `>=3.8.0`, Flutter `>=3.32.0`), Material 3, responsive layouts for mobile / tablet / desktop web.
+- **State management:** Riverpod (`flutter_riverpod`) primary; `flutter_bloc` still used by a few areas (encryption, sessions_management, story_highlights, two_factor_auth, and others).
+- **Routing:** `go_router` (`lib/core/network/app_router.dart`, single auth redirect based on `FirebaseAuth.instance.currentUser`).
+- **Backend:** Firebase Auth, Cloud Firestore, Firebase Messaging, Firebase Analytics, Cloud Functions (`functions/`).
+- **Media:** Cloudinary for uploads; `image_picker`, `camera`, `flutter_image_compress`, `ffmpeg_kit`, `archive`.
+- **Real-time comms:** `flutter_webrtc` + `socket_io_client` against `server/` (signaling + `mediasoup` SFU + coturn TURN).
+- **REST backend:** `backend/` (Node, port 3100) — `/health`, `/v1/gifs/trending`, `/v1/gifs/search`, `/v1/link-preview` (Bearer ID-token protected except `/health`).
+- **Audio:** `just_audio` (+ media_kit for Linux/Windows), `record` for voice capture.
+- **Other:** `google_sign_in`, `firebase_auth` phone, `cloud_functions`, `qr_flutter`, `flutter_contacts`, `url_launcher`, `share_plus`, `crypto`.
+
+## Platforms
+
+Android, iOS, Web, Windows, macOS, Linux (Flutter desktop configs present; `firebase_core` platform interface pinned).
+
+## Feature modules
+
+Authentication, onboarding, feed, posts (create/detail/repost/quote/schedule/insights), comments, stories, story highlights, reels, live streaming, messaging, calls (1:1 audio/video, group), video_calling, voice_calling, notifications, search, discovery, trending, hashtags, profiles, followers, groups, channels, communities, market, **shop**, bookmarks, collections, drafts, polls, notes, editor, media, creator, settings, sessions_management, two_factor_auth, audio_library, links, encryption, presence, close_friends, disappearing_messages, explore, system.
+
+> Feature completeness varies widely (fully wired / partial / UI-only / infrastructure-dependent). Do **not** treat module presence as feature completion — consult the per-module audit in `audit_reports/`.
+
+## Getting started
+
+### Prerequisites
+- Flutter SDK `>=3.32.0` with Dart `>=3.8.0`
+- Firebase project configured (see `firebase.json`, `.firebaserc`, generated `firebase_options.dart`)
+- Cloudinary account + keys (via environment — never commit secrets)
+- Node.js for `backend/` and `server/`
+
+### Install & run
+```bash
+flutter pub get
+flutter run                 # pick a connected device
+```
+
+### Backend services
+```bash
+# REST backend (GIF + link-preview)
+cd backend && npm install && npm start     # default http://localhost:3100
+
+# WebRTC signaling / SFU / TURN
+cd server && npm install && npm run dev
+```
+
+Environment variable names and values: see [`ENVIRONMENT_VARIABLES.md`](ENVIRONMENT_VARIABLES.md). Never commit real keys.
+
+## Repository layout
 
 ```
 lib/
-├── main.dart                    # App entry point
-├── app.dart                     # Main navigation
-├── models/
-│   └── post_model.dart          # Post and User data models
-├── screens/
-│   ├── home_screen.dart         # Main feed with posts
-│   ├── explore_screen.dart      # Explore page
-│   ├── create_screen.dart       # Create post page
-│   ├── messages_screen.dart     # Messages page
-│   └── profile_screen.dart      # User profile page
-├── widgets/
-│   └── post_card.dart           # Individual post widget
-└── utils/
-    └── theme.dart               # App theme and colors
-
-assets/
-├── images/                      # App images (avatars, posts)
-└── icons/                       # SVG icons
-
-pubspec.yaml                    # Dependencies
+  main.dart / app.dart          Entry + ProviderScope wiring
+  core/                          config, network (app_router), design_system, services, widgets
+  features/<module>/             screens, repositories, providers, models, services, widgets
+  shared/models/                 cross-feature models
+  screens/                       legacy / misc screens
+backend/                         Node REST (gifs, link-preview)
+server/                          Node/TS WebRTC signaling + mediasoup SFU + TURN
+functions/                       Firebase Cloud Functions (2FA, verification, notifications)
+firestore.rules / firestore.indexes.json / firebase.json
+test/                            Flutter tests
+docs/                            Documentation index (this control system)
+audit_reports/                   Evidence-based current-state audit (authoritative)
+MD files/                        Project documentation (mixed current + historical)
 ```
 
-## Features Implemented
+## Documentation map
 
-### Home Screen
-- **Header**: Postgram title with search and notification icons
-- **Tabs**: "For You" (active) and "Following" tabs with purple underline
-- **Search Bar**: "Search Postgram" with magnifying glass icon
-- **Feed**: Scrollable list of posts with:
-  - User avatar, username, verified badge
-  - Timestamp and user category
-  - Post text content
-  - Images with optional video overlay
-  - Like, Comment, Share, Save actions
-  - Engagement counts (1.2K likes, etc.)
-  - "Recommended for you" badges
-  - "Followed by X and 23 others" text
-
-### Bottom Navigation
-- 5 tabs: Home, Explore, Create, Messages, Profile
-- Material Design icons
-- Purple primary color for selected tab
-
-### Theme System
-- Custom color palette matching the design
-- Proper spacing and typography
-- Material 3 design
-
-## Sample Data
-
-4 sample posts matching the provided image:
-
-1. **wanderlust.oli** - Travel Creator
-   - Mountains post with 1.2K likes
-   - Recommended, followed by sarah_j
-
-2. **the.tech.guru** - Tech Creator
-   - AI app post with 2.4K likes
-
-3. **foodie.mina** - Food Creator
-   - Pasta post with 3.7K likes
-   - Recommended, followed by marco
-
-4. **mr.adventure** - Adventure Seeker
-   - Adventure post with 2.1K likes
-
-## Getting Started
-
-### Prerequisites
-- Flutter SDK 3.0+
-- Dart 3.0+
-- Android Studio / Xcode
-
-### Installation
-
-1. Clone the repository:
-   ```bash
-   git clone <repository-url>
-   cd postgram
-   ```
-
-2. Get dependencies:
-   ```bash
-   flutter pub get
-   ```
-
-3. Add image assets to `assets/images/`:
-   - avatar1.jpg, avatar2.jpg, avatar3.jpg, avatar4.jpg
-   - post1.jpg, post2.jpg, post3.jpg, post4.jpg
-
-   Or update the image paths in `lib/models/post_model.dart`
-
-4. Run the app:
-   ```bash
-   flutter run
-   ```
-
-## Customization
-
-### Colors
-Edit `lib/utils/theme.dart` to change the app's color scheme:
-```dart
-static const primary = Color(0xFF8B5CF6); // Purple
-```
-
-### Adding Posts
-Add new posts to the `samplePosts` list in `lib/models/post_model.dart`
-
-### Navigation
-The app uses bottom navigation with 5 screens. Modify `lib/app.dart` to change navigation behavior.
-
-## Dependencies
-
-```yaml
-dependencies:
-  flutter:
-    sdk: flutter
-  cupertino_icons: ^1.0.2
-  flutter_svg: ^2.0.7
-  cached_network_image: ^3.3.0
-  intl: ^0.18.1
-```
-
-## Screenshots
-
-The app implements the exact UI shown in the provided image:
-- Purple header with "Postgram" title
-- Search and notification icons
-- "For You" and "Following" tabs
-- Search bar
-- Feed with 4 posts
-- Bottom navigation with 5 tabs (Create tab highlighted in purple)
+Start at [`docs/README.md`](../docs/README.md). Architecture: [`ARCHITECTURE.md`](ARCHITECTURE.md). Current state: [`audit_reports/GROUND_TRUTH.md`](../audit_reports/GROUND_TRUTH.md).
 
 ## License
 
-MIT License
+MIT

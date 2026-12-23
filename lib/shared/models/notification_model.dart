@@ -1,4 +1,4 @@
-enum NotificationType { follow, like, comment, repost, mention, call, liveInvite, system }
+enum NotificationType { follow, like, comment, repost, mention, call, liveInvite, live, system }
 
 class NotificationModel {
   final String id;
@@ -9,6 +9,10 @@ class NotificationModel {
   final String? actorPhotoUrl;
   final NotificationType type;
   final String? postId;
+
+  /// In-app route to open when the notification is tapped (e.g. `/reels/xxx`,
+  /// `/messaging/chat/xxx`). Falls back to the details screen when null.
+  final String? targetPath;
   final String? previewText;
   final bool isRead;
   final DateTime createdAt;
@@ -22,6 +26,7 @@ class NotificationModel {
     this.actorPhotoUrl,
     required this.type,
     this.postId,
+    this.targetPath,
     this.previewText,
     this.isRead = false,
     required this.createdAt,
@@ -35,6 +40,7 @@ class NotificationModel {
         'actorPhotoUrl': actorPhotoUrl,
         'type': type.name,
         'postId': postId,
+        'targetPath': targetPath,
         'previewText': previewText,
         'isRead': isRead,
         'createdAt': createdAt.toIso8601String(),
@@ -53,6 +59,7 @@ class NotificationModel {
         orElse: () => NotificationType.system,
       ),
       postId: map['postId'] as String?,
+      targetPath: map['targetPath'] as String?,
       previewText: map['previewText'] as String?,
       isRead: map['isRead'] as bool? ?? false,
       createdAt: DateTime.tryParse(map['createdAt'] as String? ?? '') ??

@@ -7,6 +7,7 @@ import 'package:postgram/features/authentication/repositories/auth_repository.da
 import 'package:postgram/features/stories/repositories/stories_repository.dart';
 import 'package:postgram/shared/models/story_model.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
+import 'package:video_player/video_player.dart';
 
 /// Stories Feed and Discovery Screen — real data via [activeStoriesProvider].
 ///
@@ -35,13 +36,16 @@ class _StoriesFeedScreenState extends ConsumerState<StoriesFeedScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               child: Row(
                 children: [
-                  Text(
-                    'Postgram',
-                    style: TextStyle(
-                      color: context.palette.brand,
-                      fontSize: 24,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: -0.5,
+                  Flexible(
+                    child: Text(
+                      'Postgram',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: context.palette.brand,
+                        fontSize: 24,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: -0.5,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 4),
@@ -584,15 +588,91 @@ class _FeaturedStoryCard extends StatelessWidget {
   }
 }
 
-/// Lightweight full-screen story viewer (image or video placeholder)
-/// that marks the story viewed already happened before opening.
-class _StoryViewerDialog extends StatelessWidget {
+/// Full-screen story viewer supporting both images and video playback.
+class _StoryViewerDialog extends StatefulWidget {
   final StoryModel story;
 
   const _StoryViewerDialog({required this.story});
 
   @override
+  State<_StoryViewerDialog> createState() => _StoryViewerDialogState();
+}
+
+class _StoryViewerDialogState extends State<_StoryViewerDialog> {
+  VideoPlayerController? _videoController;
+  bool _videoReady = false;
+  bool _videoError = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.story.mediaType == StoryMediaType.video &&
+        widget.story.mediaUrl.isNotEmpty) {
+      final controller =
+          VideoPlayerController.networkUrl(Uri.parse(widget.story.mediaUrl));
+      _videoController = controller;
+      controller.setLooping(true);
+      controller.initialize().then((_) {
+        if (!mounted) return;
+        setState(() => _videoReady = true);
+        controller.play();
+      }).catchError((_) {
+        if (mounted) setState(() => _videoError = true);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _videoController?.dispose();
+    super.dispose();
+  }
+
+  Widget _buildVideoBody() {
+    if (_videoError) {
+      return const Center(
+        child: Icon(Icons.videocam_off_outlined, color: Colors.white54, size: 64),
+      );
+    }
+    final controller = _videoController;
+    if (controller == null || !_videoReady) {
+      return const Center(
+        child: CircularProgressIndicator(color: Colors.white),
+      );
+    }
+    return GestureDetector(
+      onTap: () {
+        setState(() {
+          controller.value.isPlaying ? controller.pause() : controller.play();
+        });
+      },
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          Center(
+            child: AspectRatio(
+              aspectRatio: controller.value.aspectRatio,
+              child: VideoPlayer(controller),
+            ),
+          ),
+          if (!controller.value.isPlaying)
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: const BoxDecoration(
+                color: Colors.black45,
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.play_arrow_rounded,
+                  color: Colors.white, size: 42),
+            ),
+        ],
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final story = widget.story;
     return Dialog(
       backgroundColor: Colors.black,
       insetPadding: EdgeInsets.zero,
@@ -600,13 +680,7 @@ class _StoryViewerDialog extends StatelessWidget {
         children: [
           Positioned.fill(
             child: story.mediaType == StoryMediaType.video
-                ? const Center(
-                    child: Icon(
-                      Icons.play_circle_outline,
-                      color: Colors.white70,
-                      size: 72,
-                    ),
-                  )
+                ? _buildVideoBody()
                 : CachedNetworkImage(
                     imageUrl: story.mediaUrl,
                     fit: BoxFit.contain,
@@ -624,6 +698,18 @@ class _StoryViewerDialog extends StatelessWidget {
               padding: const EdgeInsets.all(16),
               child: Row(
                 children: [
+                  // Back arrow (top-left) for easy exit.
+                  IconButton(
+                    onPressed: () => Navigator.of(context).canPop()
+                        ? Navigator.of(context).pop()
+                        : context.go('/home'),
+                    style: IconButton.styleFrom(
+                      backgroundColor: Colors.black.withValues(alpha: 0.35),
+                      foregroundColor: Colors.white,
+                    ),
+                    icon: const Icon(Icons.arrow_back_rounded, size: 24),
+                  ),
+                  const SizedBox(width: 4),
                   CircleAvatar(
                     radius: 18,
                     backgroundImage: story.authorPhotoUrl != null
@@ -653,17 +739,13 @@ class _StoryViewerDialog extends StatelessWidget {
                             fontSize: 11,
                           ),
                         ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close, color: Colors.white),
-                    onPressed: () => Navigator.of(context).pop(),
-                  ),
-                ],
-              ),
-            ),
-          ),
+                       ],
+                     ),
+                   ),
+                 ],
+               ),
+             ),
+           ),
           if (story.caption != null && story.caption!.isNotEmpty)
             Positioned(
               left: 16,

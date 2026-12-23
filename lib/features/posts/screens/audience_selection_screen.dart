@@ -119,7 +119,8 @@ class _AudienceSelectionScreenState extends State<AudienceSelectionScreen> {
           ),
         ],
       ),
-      body: Column(
+      body: SingleChildScrollView(
+        child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           // Title
@@ -136,16 +137,16 @@ class _AudienceSelectionScreenState extends State<AudienceSelectionScreen> {
           ),
 
           // Audience options
-          Expanded(
-            child: ListView.builder(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-              itemCount: AudienceOption.options.length,
-              itemBuilder: (context, index) {
-                final option = AudienceOption.options[index];
-                final isSelected = _selectedAudience == option.type;
-                return _buildAudienceOptionCard(context, option, isSelected);
-              },
-            ),
+          ListView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+            itemCount: AudienceOption.options.length,
+            itemBuilder: (context, index) {
+              final option = AudienceOption.options[index];
+              final isSelected = _selectedAudience == option.type;
+              return _buildAudienceOptionCard(context, option, isSelected);
+            },
           ),
 
           // Info text
@@ -190,6 +191,7 @@ class _AudienceSelectionScreenState extends State<AudienceSelectionScreen> {
             ),
           ),
         ],
+      ),
       ),
     );
   }

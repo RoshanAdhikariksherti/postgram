@@ -74,7 +74,6 @@ class ElasticButton extends StatefulWidget {
 class _ElasticButtonState extends State<ElasticButton> {
   bool _pressed = false;
   bool _hovered = false;
-  bool _focused = false;
 
   @override
   Widget build(BuildContext context) {
@@ -101,7 +100,6 @@ class _ElasticButtonState extends State<ElasticButton> {
       focusNode: widget.focusNode,
       autofocus: widget.autofocus,
       onFocusChange: (focused) {
-        setState(() => _focused = focused);
         widget.onFocusChange?.call(focused);
       },
       child: MouseRegion(
@@ -120,7 +118,7 @@ class _ElasticButtonState extends State<ElasticButton> {
           child: AnimatedContainer(
             duration: widget.animationDuration,
             curve: widget.animationCurve,
-            transform: Matrix4.identity()..translateByVector3(Vector3(0.0, _pressed ? 2.0 : 0.0, 0.0)),
+            transform: Matrix4.identity()..translate(0.0, _pressed ? 2.0 : 0.0),
             child: Material(
               color: Colors.transparent,
               child: InkWell(
@@ -254,7 +252,6 @@ class ElasticIconButton extends StatefulWidget {
 class _ElasticIconButtonState extends State<ElasticIconButton> {
   bool _pressed = false;
   bool _hovered = false;
-  bool _focused = false;
 
   @override
   Widget build(BuildContext context) {
@@ -271,9 +268,6 @@ class _ElasticIconButtonState extends State<ElasticIconButton> {
     return Focus(
       focusNode: widget.focusNode,
       autofocus: widget.autofocus,
-      onFocusChange: (focused) {
-        setState(() => _focused = focused);
-      },
       child: MouseRegion(
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
@@ -284,7 +278,7 @@ class _ElasticIconButtonState extends State<ElasticIconButton> {
           child: AnimatedContainer(
             duration: widget.animationDuration,
             curve: widget.animationCurve,
-            transform: Matrix4.identity()..translateByVector3(Vector3(0.0, _pressed ? 1.0 : 0.0, 0.0)),
+            transform: Matrix4.identity()..translate(0.0, _pressed ? 1.0 : 0.0),
             child: Material(
               color: _pressed
                   ? focusBg
@@ -570,7 +564,7 @@ class _ElasticFABState extends State<ElasticFAB> {
           child: AnimatedContainer(
             duration: widget.animationDuration,
             curve: widget.animationCurve,
-            transform: Matrix4.identity()..translateByVector3(Vector3(0.0, _pressed ? 2.0 : 0.0, 0.0)),
+            transform: Matrix4.identity()..translate(0.0, _pressed ? 2.0 : 0.0),
             child: FloatingActionButton(
               onPressed: widget.onPressed,
               backgroundColor: widget.backgroundColor ?? theme.colorScheme.primary,

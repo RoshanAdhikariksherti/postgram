@@ -2,31 +2,41 @@ import 'package:flutter/material.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 
 class LiveGiftOption {
-  const LiveGiftOption(this.name, this.emoji, this.points, this.color);
+  const LiveGiftOption(
+    this.id,
+    this.name,
+    this.emoji,
+    this.points,
+    this.color,
+  );
 
+  final String id;
   final String name;
   final String emoji;
   final int points;
   final Color color;
 }
 
+// Display mirror of the authoritative server gift catalog in
+// `functions/liveStreaming.js` (`TRUSTED_GIFT_CATALOG`). The backend always
+// determines the charged and credited point amount from `id`.
 const liveGiftCatalog = <LiveGiftOption>[
-  LiveGiftOption('Rose', '🌹', 10, Color(0xFFFF6B9A)),
-  LiveGiftOption('Heart', '💖', 20, Color(0xFFFF4F81)),
-  LiveGiftOption('Coffee', '☕', 30, Color(0xFFC88A5B)),
-  LiveGiftOption('Clap', '👏', 40, Color(0xFFFFBD4A)),
-  LiveGiftOption('Love', '💝', 60, Color(0xFFFF5AA5)),
-  LiveGiftOption('Fire', '🔥', 80, Color(0xFFFF7547)),
-  LiveGiftOption('Music', '🎵', 100, Color(0xFF9E87FF)),
-  LiveGiftOption('Confetti', '🎉', 150, Color(0xFFFFC857)),
-  LiveGiftOption('Trophy', '🏆', 250, Color(0xFFFFD166)),
-  LiveGiftOption('Crown', '👑', 400, Color(0xFFFFD54F)),
-  LiveGiftOption('Rocket', '🚀', 700, Color(0xFF76D7FF)),
-  LiveGiftOption('Diamond', '💎', 1200, Color(0xFF69D9FF)),
-  LiveGiftOption('Unicorn', '🦄', 2500, Color(0xFFEF89FF)),
-  LiveGiftOption('Castle', '🏰', 5000, Color(0xFFB99AFF)),
-  LiveGiftOption('Lion', '🦁', 10000, Color(0xFFFF9B54)),
-  LiveGiftOption('Star Shower', '🌟', 25000, Color(0xFFFFDF70)),
+  LiveGiftOption('rose', 'Rose', '🌹', 1, Color(0xFFFF6B9A)),
+  LiveGiftOption('heart', 'Heart', '💖', 5, Color(0xFFFF4F81)),
+  LiveGiftOption('coffee', 'Coffee', '☕', 10, Color(0xFFC88A5B)),
+  LiveGiftOption('clap', 'Clap', '👏', 20, Color(0xFFFFBD4A)),
+  LiveGiftOption('love', 'Love Letter', '💝', 30, Color(0xFFFF5AA5)),
+  LiveGiftOption('fire', 'Fire', '🔥', 50, Color(0xFFFF7547)),
+  LiveGiftOption('music', 'Music', '🎵', 80, Color(0xFF9E87FF)),
+  LiveGiftOption('confetti', 'Confetti', '🎉', 100, Color(0xFFFFC857)),
+  LiveGiftOption('trophy', 'Trophy', '🏆', 150, Color(0xFFFFD166)),
+  LiveGiftOption('crown', 'Crown', '👑', 300, Color(0xFFFFD54F)),
+  LiveGiftOption('rocket', 'Rocket', '🚀', 500, Color(0xFF76D7FF)),
+  LiveGiftOption('diamond', 'Diamond', '💎', 1000, Color(0xFF69D9FF)),
+  LiveGiftOption('unicorn', 'Unicorn', '🦄', 2000, Color(0xFFEF89FF)),
+  LiveGiftOption('castle', 'Castle', '🏰', 5000, Color(0xFFB99AFF)),
+  LiveGiftOption('lion', 'Lion', '🦁', 10000, Color(0xFFFF9B54)),
+  LiveGiftOption('star_shower', 'Star Shower', '🌟', 25000, Color(0xFFFFDF70)),
 ];
 
 Future<LiveGiftOption?> showLiveGiftPicker(BuildContext context) {

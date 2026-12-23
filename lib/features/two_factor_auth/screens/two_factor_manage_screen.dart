@@ -184,10 +184,13 @@ class _TwoFactorManageScreenState extends State<TwoFactorManageScreen> {
                 const SizedBox(height: 4),
                 Row(
                   children: [
-                    Text(
-                      status,
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
+                    Flexible(
+                      child: Text(
+                        status,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                     const SizedBox(width: 6),

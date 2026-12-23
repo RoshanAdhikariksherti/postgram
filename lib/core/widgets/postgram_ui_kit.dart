@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 
 /// ============================================================================
@@ -52,8 +53,10 @@ abstract final class Pk {
     Widget? floatingActionButton,
     bool showWordmark = false,
     PreferredSizeWidget? bottom,
+    String fallbackRoute = '/home',
   }) {
     final palette = Palette.of(context);
+    final navigator = Navigator.of(context);
     return Scaffold(
       backgroundColor: palette.background,
       appBar: AppBar(
@@ -61,7 +64,12 @@ abstract final class Pk {
         elevation: 0,
         surfaceTintColor: palette.surface,
         leading: IconButton(
-          onPressed: () => Navigator.of(context).maybePop(),
+          // Always useful: pop when there is history, otherwise fall back to a
+          // top-level route so the back arrow never dead-ends (e.g. when a
+          // sub-screen was opened with go() and has nothing to pop).
+          onPressed: () => navigator.canPop()
+              ? navigator.pop()
+              : context.go(fallbackRoute),
           icon: Icon(Icons.arrow_back_rounded, color: palette.textPrimary),
         ),
         centerTitle: true,
@@ -449,18 +457,25 @@ class ValueRow extends StatelessWidget {
             Icon(icon, size: 19, color: palette.brand),
             const SizedBox(width: 12),
           ],
-          Text(
-            label,
-            style: TextStyle(
-              color: palette.textPrimary,
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
+          Expanded(
+            child: Text(
+              label,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: palette.textPrimary,
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
-          const Spacer(),
-          Text(
-            value,
-            style: TextStyle(color: palette.textSecondary, fontSize: 12.5),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: palette.textSecondary, fontSize: 12.5),
+            ),
           ),
           if (onTap != null)
             Icon(Icons.chevron_right_rounded,

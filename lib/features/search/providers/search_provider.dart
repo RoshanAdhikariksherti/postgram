@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:postgram/core/analytics/event_tracker.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 
 import '../models/search_models.dart';
@@ -11,14 +12,17 @@ class SearchNotifier extends StateNotifier<SearchState> {
   final SearchRepository _repository;
   final RecentSearchStore _recentSearchStore;
   final String? Function() _currentUid;
+  final EventTracker? _eventTracker;
   int _searchGeneration = 0;
 
   SearchNotifier(
     this._repository, {
     RecentSearchStore? recentSearchStore,
     String? Function()? currentUid,
+    EventTracker? eventTracker,
   })  : _recentSearchStore = recentSearchStore ?? RecentSearchStore(),
         _currentUid = currentUid ?? (() => null),
+        _eventTracker = eventTracker,
         super(SearchState.initial());
 
   String? get _uid {
@@ -152,6 +156,16 @@ class SearchNotifier extends StateNotifier<SearchState> {
         searchResults: results,
         isSearchLoading: false,
         clearSearchError: true,
+      );
+      // Feed-ranking event: a search interaction (spec §3). Stores the
+      // normalized query (truncated) so top topics can be derived.
+      _eventTracker?.logAndFlush(
+        FeedEventType.search,
+        normalizedQuery.length > 64
+            ? normalizedQuery.substring(0, 64)
+            : normalizedQuery,
+        'search',
+        context: {'filter': state.selectedFilter.name},
       );
     } catch (_) {
       if (!mounted || generation != _searchGeneration) return;
@@ -338,6 +352,7 @@ final searchNotifierProvider =
     repository,
     recentSearchStore: ref.watch(recentSearchStoreProvider),
     currentUid: () => ref.read(authRepositoryProvider).currentUser?.uid,
+    eventTracker: ref.read(eventTrackerProvider),
   );
 });
 

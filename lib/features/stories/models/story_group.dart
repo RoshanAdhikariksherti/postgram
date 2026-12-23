@@ -45,4 +45,9 @@ extension StoryGroupViewState on StoryGroup {
     if (viewerUid == null || viewerUid.isEmpty) return true;
     return stories.any((story) => !story.viewerUids.contains(viewerUid));
   }
+
+  /// Whether any story in this group was shared with the Close Friends audience
+  /// — used to render the special close-friends ring color in the rail.
+  bool get hasCloseFriendsStory =>
+      stories.any((story) => story.audience == 'closeFriends');
 }

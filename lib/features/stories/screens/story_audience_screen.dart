@@ -6,7 +6,6 @@ import 'package:go_router/go_router.dart';
 
 import 'package:postgram/core/theme/design_tokens.dart';
 import 'package:postgram/core/widgets/custom_button.dart';
-import 'package:postgram/core/design_system/components/postgram_nav_bar.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 import 'package:postgram/core/design_system/postgram_typography.dart';
 
@@ -223,7 +222,6 @@ class _StoryAudienceScreenState extends ConsumerState<StoryAudienceScreen> {
           ],
         ),
       ),
-      bottomNavigationBar: const PostgramNavHost(activeIndex: 0),
     );
   }
 

@@ -4,18 +4,53 @@ import 'package:flutter/material.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:postgram/core/effects/press_scale.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 import 'package:postgram/core/widgets/avatar_widget.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 import 'package:postgram/features/calls/models/call_model.dart';
 import 'package:postgram/features/calls/repositories/call_repository.dart';
 import 'package:postgram/features/messaging/repositories/chat_repository.dart';
-import 'package:postgram/features/presence/services/presence_service.dart';
+import 'package:postgram/features/notes/widgets/notes_strip.dart';
 import 'package:postgram/features/profiles/repositories/profile_repository.dart';
 import 'package:timeago/timeago.dart' as timeago;
 
 enum _ChatFilter { all, unread, calls }
+
+/// Header row for the Notes strip with a "See all" link to the Notes hub.
+class _NotesHeader extends ConsumerWidget {
+  const _NotesHeader();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final uid = ref.watch(authRepositoryProvider).currentUser?.uid ?? '';
+    if (uid.isEmpty) return const SizedBox.shrink();
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 8, 0),
+          child: Row(
+            children: [
+              Text(
+                'Notes',
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              TextButton(
+                onPressed: () => context.push('/notes'),
+                style: TextButton.styleFrom(minimumSize: const Size(64, 44)),
+                child: const Text('See all'),
+              ),
+            ],
+          ),
+        ),
+        NotesStrip(currentUid: uid, includeOnlineUsers: true),
+        const Divider(height: 1),
+      ],
+    );
+  }
+}
 
 class ChatListScreen extends ConsumerStatefulWidget {
   const ChatListScreen({super.key});
@@ -76,7 +111,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
       ),
       body: Column(
         children: [
-          _OnlineUsersStrip(currentUid: currentUser.uid),
+          const _NotesHeader(),
           _ChatSearchBar(
             query: _query,
             filter: _filter,
@@ -195,47 +230,60 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
                           orElse: () => '',
                         );
 
-                        final profile = otherUid.isEmpty
-                            ? null
-                            : ref
-                                  .watch(profileStreamProvider(otherUid))
-                                  .valueOrNull;
-                        final storedName = (conv['displayName'] as String?)
-                            ?.trim();
-                        final callName = (conv['callDisplayName'] as String?)
-                            ?.trim();
-                        final profileName = profile?.displayName.trim();
-                        final displayName = (profileName?.isNotEmpty ?? false)
-                            ? profileName!
-                            : (storedName?.isNotEmpty ?? false)
-                            ? storedName!
-                            : (callName?.isNotEmpty ?? false)
-                            ? callName!
-                            : otherUid.isNotEmpty
-                            ? 'User $otherUid'
-                            : 'Unknown';
-                        final photoUrl =
-                            profile?.photoUrl ??
-                            conv['photoUrl'] as String? ??
-                            conv['callPhotoUrl'] as String?;
                         final dateTime =
                             conv['activityAt'] as DateTime? ??
                             _readDate(conv['lastMessageTime']) ??
                             _readDate(conv['updatedAt']);
 
-                        return _buildConversationItem(
-                          context: context,
-                          ref: ref,
-                          convId: convId,
-                          otherUid: otherUid,
-                          displayName: displayName,
-                          photoUrl: photoUrl,
-                          lastMessage: lastMessage,
-                          lastMessageTime: dateTime,
-                          isRead: conv['isRead'] as bool? ?? true,
-                          currentUser: currentUser,
-                          createConversationOnOpen:
-                              conv['callOnly'] as bool? ?? false,
+                        // Resolve the peer profile inside a per-row Consumer so
+                        // a presence/profile update rebuilds only this row, not
+                        // the entire conversation list (major scroll jank).
+                        return Consumer(
+                          builder: (context, rowRef, _) {
+                            final profile = otherUid.isEmpty
+                                ? null
+                                : rowRef
+                                      .watch(profileStreamProvider(otherUid))
+                                      .valueOrNull;
+                            final storedName = (conv['displayName'] as String?)
+                                ?.trim();
+                            final callName = (conv['callDisplayName'] as String?)
+                                ?.trim();
+                            final profileName = profile?.displayName.trim();
+                            final displayName =
+                                (profileName?.isNotEmpty ?? false)
+                                ? profileName!
+                                : (storedName?.isNotEmpty ?? false)
+                                ? storedName!
+                                : (callName?.isNotEmpty ?? false)
+                                ? callName!
+                                : otherUid.isNotEmpty
+                                ? 'User $otherUid'
+                                : 'Unknown';
+                            final photoUrl =
+                                profile?.photoUrl ??
+                                conv['photoUrl'] as String? ??
+                                conv['callPhotoUrl'] as String?;
+                            return RepaintBoundary(
+                              child: _buildConversationItem(
+                                context: context,
+                                ref: ref,
+                                convId: convId,
+                                otherUid: otherUid,
+                                displayName: displayName,
+                                photoUrl: photoUrl,
+                                lastMessage: lastMessage,
+                                lastMessageTime: dateTime,
+                                isRead: !_convHasUnread(
+                                  conv,
+                                  currentUser.uid,
+                                ),
+                                currentUser: currentUser,
+                                createConversationOnOpen:
+                                    conv['callOnly'] as bool? ?? false,
+                              ),
+                            );
+                          },
                         );
                       },
                     );
@@ -457,7 +505,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
   ) {
     final q = _query.trim().toLowerCase();
     return conversations.where((conv) {
-      final isRead = conv['isRead'] as bool? ?? true;
+      final isRead = !_convHasUnread(conv, currentUid);
       final lastMessage = (conv['lastMessage'] as String? ?? '');
       switch (_filter) {
         case _ChatFilter.all:
@@ -475,6 +523,12 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
       return lastMessage.toLowerCase().contains(q) ||
           names.any((n) => n.toLowerCase().contains(q));
     }).toList();
+  }
+
+  bool _convHasUnread(Map<String, dynamic> conv, String? uid) {
+    if (uid == null || uid.isEmpty) return false;
+    final entry = (conv['unread'] as Map?)?[uid];
+    return entry is num && entry > 0;
   }
 
   bool _isCallEntry(Map<String, dynamic> conv) {
@@ -579,128 +633,11 @@ class _ChatSearchBarState extends State<_ChatSearchBar> {
                   selectedColor: cs.primary.withValues(alpha: 0.18),
                   onSelected: (_) => widget.onFilterChanged(filter),
                 ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
+             ],
+           ),
+         ],
+       ),
+     );
+   }
+ }
 
-class _OnlineUsersStrip extends ConsumerWidget {
-  const _OnlineUsersStrip({required this.currentUid});
-
-  final String currentUid;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final cs = Theme.of(context).colorScheme;
-    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: FirebaseFirestore.instance
-            .collection('users')
-            .limit(30)
-            .snapshots(),
-        builder: (context, snap) {
-          // Filter to only show online users
-          final docs =
-              (snap.data?.docs ?? const [])
-                  .where((d) => d.id != currentUid)
-                  .where((d) => isUserOnline(d.data()))
-                  .toList()
-                ..sort((a, b) {
-                  final aOnline = isUserOnline(a.data()) ? 1 : 0;
-                  final bOnline = isUserOnline(b.data()) ? 1 : 0;
-                  return bOnline.compareTo(aOnline);
-                });
-
-          // Hide the whole strip (and its divider) when nobody is online.
-          if (docs.isEmpty) return const SizedBox.shrink();
-
-          return Column(
-            children: [
-              SizedBox(
-                height: 102,
-                child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            itemCount: docs.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 14),
-            itemBuilder: (context, index) {
-              final doc = docs[index];
-              final data = doc.data();
-              final uid = doc.id;
-              final name = (data['displayName'] as String?)?.trim();
-              final username = (data['username'] as String?)?.trim();
-              final label = (name != null && name.isNotEmpty)
-                  ? name
-                  : (username != null && username.isNotEmpty
-                        ? username
-                        : 'User');
-              final photoUrl = data['photoUrl'] as String?;
-              final isOnline = isUserOnline(data);
-
-              return PressScale(
-                child: GestureDetector(
-                  onTap: () async {
-                    final convId = await ref
-                        .read(chatRepositoryProvider)
-                        .ensureDirectConversation(
-                          firstUid: currentUid,
-                          secondUid: uid,
-                        );
-                    if (!context.mounted) return;
-                    context.push(
-                      '/messaging/chat/$convId',
-                      extra: {
-                        'targetUid': uid,
-                        'targetName': label,
-                        'targetPhotoUrl': photoUrl,
-                      },
-                    );
-                  },
-                  child: SizedBox(
-                    width: 64,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Stack(
-                          clipBehavior: Clip.none,
-                          children: [
-                            AvatarWidget(
-                              photoUrl: photoUrl,
-                              name: label,
-                              radius: 26,
-                              isOnline: isOnline,
-                            ),
-                            // The LivePulseIndicator is already handled by AvatarWidget when isOnline is true
-                          ],
-                        ),
-                        const SizedBox(height: 5),
-                        Text(
-                          label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: isOnline
-                                ? FontWeight.w600
-                                : FontWeight.w400,
-                            color: cs.onSurface,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              );
-            },
-                ),
-              ),
-              const Divider(height: 1),
-            ],
-          );
-        },
-      );
-  }
-}

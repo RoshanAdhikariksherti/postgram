@@ -13,6 +13,7 @@ class FeedPostCard extends StatefulWidget {
     required this.post,
     this.onTap,
     this.onLike,
+    this.onLove,
     this.onDoubleTapLike,
     this.onComment,
     this.onShare,
@@ -27,6 +28,7 @@ class FeedPostCard extends StatefulWidget {
   final FeedPost post;
   final VoidCallback? onTap;
   final VoidCallback? onLike;
+  final VoidCallback? onLove;
   final VoidCallback? onDoubleTapLike;
   final VoidCallback? onComment;
   final VoidCallback? onShare;
@@ -54,7 +56,6 @@ class _FeedPostCardState extends State<FeedPostCard> {
   VoidCallback? get onShare => widget.onShare;
   VoidCallback? get onSave => widget.onSave;
   VoidCallback? get onRepost => widget.onRepost;
-  VoidCallback? get onRepostsTap => widget.onRepostsTap;
   VoidCallback? get onMorePressed => widget.onMorePressed;
   VoidCallback? get onUserTap => widget.onUserTap;
   bool get isRecommended => widget.isRecommended;
@@ -198,12 +199,23 @@ class _FeedPostCardState extends State<FeedPostCard> {
         ),
       );
     }
+    // Decode at ~2x display width instead of full resolution; without this
+    // every feed image decodes its native size (often 3000px+) which makes
+    // the timeline slow to load and scroll.
+    final devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
+    int? decodeWidth(double logicalWidth) {
+      if (!devicePixelRatio.isFinite) return null;
+      return (logicalWidth * devicePixelRatio).round();
+    }
+
     return Stack(
       fit: StackFit.expand,
       children: [
         CachedNetworkImage(
           imageUrl: url,
           fit: BoxFit.cover,
+          memCacheWidth: decodeWidth(600),
+          maxWidthDiskCache: 1080,
           placeholder: (_, __) =>
               Container(color: colors.surfaceContainerHighest),
           errorWidget: (_, __, ___) => Container(
@@ -267,6 +279,7 @@ class _FeedPostCardState extends State<FeedPostCard> {
                 ? CachedNetworkImage(
                     imageUrl: post.userAvatar!,
                     fit: BoxFit.cover,
+                    memCacheWidth: 120,
                     placeholder: (_, __) => _initialAvatar(context),
                     errorWidget: (_, __, ___) => _initialAvatar(context),
                   )
@@ -376,97 +389,65 @@ class _FeedPostCardState extends State<FeedPostCard> {
 
   Widget _actions(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        // Counts stay compact; the action names appear only in tooltips.
-        Padding(
-          padding: const EdgeInsets.only(top: 8, bottom: 8),
-          child: Row(
-            children: [
-              _stat(
-                icon: Icons.favorite_border_rounded,
-                label: 'Likes',
-                count: post.likeCount,
-                color: colors.onSurfaceVariant,
-              ),
-              const SizedBox(width: 14),
-              _stat(
-                icon: Icons.chat_bubble_outline_rounded,
-                label: 'Comments',
-                count: post.commentCount,
-                color: colors.onSurfaceVariant,
-              ),
-              const SizedBox(width: 14),
-              _stat(
-                icon: Icons.repeat_rounded,
-                label: 'Reposts',
-                count: post.shareCount,
-                color: colors.onSurfaceVariant,
-                onTap: onRepostsTap,
-              ),
-              const Spacer(),
-            ],
+    // Single action row: one heart (with live count beside it), then
+    // comment / repost / saved / share — no duplicate like+love, no separate
+    // stats strip that ate vertical space.
+    return Padding(
+      padding: const EdgeInsets.only(top: 4, bottom: 2),
+      child: Row(
+        children: [
+          ReactionBurst(
+            active: post.isLiked,
+            child: _countAction(
+              icon: post.isLiked
+                  ? Icons.favorite_rounded
+                  : Icons.favorite_border_rounded,
+              label: post.isLiked ? 'Unlike' : 'Like',
+              count: post.likeCount,
+              color: post.isLiked
+                  ? const Color(0xFFE53935)
+                  : colors.onSurfaceVariant,
+              onTap: onLike,
+              stagger: 0,
+            ),
           ),
-        ),
-        Divider(height: 1, color: colors.outlineVariant),
-        Padding(
-          padding: const EdgeInsets.only(top: 8, bottom: 2),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              ReactionBurst(
-                active: post.isLiked,
-                child: _iconAction(
-                  icon: post.isLiked
-                      ? Icons.favorite_rounded
-                      : Icons.favorite_border_rounded,
-                  label: post.isLiked ? 'Unlike' : 'Like',
-                  color: post.isLiked
-                      ? const Color(0xFFE53935)
-                      : colors.onSurfaceVariant,
-                  onTap: onLike,
-                  stagger: 0,
-                ),
-              ),
-              _iconAction(
-                icon: Icons.chat_bubble_outline_rounded,
-                label: 'Comment',
-                color: colors.onSurfaceVariant,
-                onTap: onComment,
-                stagger: 1,
-              ),
-              _iconAction(
-                icon: Icons.repeat_rounded,
-                label: post.isReposted ? 'Undo repost' : 'Repost',
-                color: post.isReposted
-                    ? colors.primary
-                    : colors.onSurfaceVariant,
-                onTap: onRepost,
-                stagger: 2,
-              ),
-              _iconAction(
-                icon: post.isSaved
-                    ? Icons.bookmark_rounded
-                    : Icons.bookmark_border_rounded,
-                label: post.isSaved ? 'Remove bookmark' : 'Bookmark',
-                color: post.isSaved
-                    ? const Color(0xFFFFC107)
-                    : colors.onSurfaceVariant,
-                onTap: onSave,
-                stagger: 3,
-              ),
-              _iconAction(
-                icon: Icons.ios_share_rounded,
-                label: 'Share',
-                color: colors.onSurfaceVariant,
-                onTap: onShare,
-                stagger: 4,
-              ),
-            ],
+          _countAction(
+            icon: Icons.chat_bubble_outline_rounded,
+            label: 'Comment',
+            count: post.commentCount,
+            color: colors.onSurfaceVariant,
+            onTap: onComment,
+            stagger: 1,
           ),
-        ),
-      ],
+          _countAction(
+            icon: Icons.repeat_rounded,
+            label: post.isReposted ? 'Undo repost' : 'Repost',
+            count: post.shareCount,
+            color: post.isReposted ? colors.primary : colors.onSurfaceVariant,
+            onTap: onRepost,
+            stagger: 2,
+          ),
+          _iconAction(
+            icon: post.isSaved
+                ? Icons.bookmark_rounded
+                : Icons.bookmark_border_rounded,
+            label: post.isSaved ? 'Remove bookmark' : 'Bookmark',
+            color: post.isSaved
+                ? const Color(0xFFFFC107)
+                : colors.onSurfaceVariant,
+            onTap: onSave,
+            stagger: 3,
+          ),
+          _iconAction(
+            icon: Icons.ios_share_rounded,
+            label: 'Share',
+            color: colors.onSurfaceVariant,
+            onTap: onShare,
+            stagger: 4,
+          ),
+          const Spacer(),
+        ],
+      ),
     );
   }
 
@@ -518,34 +499,40 @@ class _FeedPostCardState extends State<FeedPostCard> {
     );
   }
 
-  Widget _stat({
+  Widget _countAction({
     required IconData icon,
     required String label,
     required int count,
     required Color color,
+    required int stagger,
     VoidCallback? onTap,
   }) {
-    return Tooltip(
-      message: label,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(8),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 14, color: color),
-              const SizedBox(width: 4),
-              Text(
-                _compact(count),
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: color,
+    return AnimatedScale(
+      scale: _actionsEmphasized ? 1.12 : 1,
+      duration: Duration(milliseconds: 150 + (stagger * 35)),
+      curve: Curves.easeOutBack,
+      child: Tooltip(
+        message: label,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(14),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 8),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 21, color: color),
+                const SizedBox(width: 5),
+                Text(
+                  _compact(count),
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: color,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

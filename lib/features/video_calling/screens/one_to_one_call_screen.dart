@@ -6,6 +6,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:postgram/core/services/permissions/app_permissions_service.dart';
+import 'package:postgram/core/theme/design_tokens.dart';
 import 'package:postgram/core/widgets/avatar_widget.dart';
 import 'package:postgram/features/calls/models/call_model.dart';
 import 'package:postgram/features/calls/repositories/call_repository.dart';
@@ -48,9 +49,12 @@ class _OneToOneCallScreenState extends ConsumerState<OneToOneCallScreen> {
   bool _initializing = true;
   bool _usingFirestoreSignaling = false;
   String _backgroundEffect = 'none';
-  bool _fsOfferSent = false;
-  bool _fsOfferHandled = false;
-  bool _fsAnswerHandled = false;
+  String _fsOfferSent = '';
+  String _fsOfferHandled = '';
+  String _fsAnswerHandled = '';
+  bool _iceRestarted = false;
+  Timer? _iceWatchdog;
+  Timer? _reconnectRetry;
   final List<StreamSubscription<dynamic>> _fsSubs = [];
 
   @override
@@ -162,8 +166,24 @@ class _OneToOneCallScreenState extends ConsumerState<OneToOneCallScreen> {
       _signal.onCallFailed = (id, reason) {
         if (id == widget.callId) _finish(reason, notify: false);
       };
-      _signal.onDisconnected = () =>
+      // A signaling-socket drop must NEVER end an established call: WebRTC
+      // media flows peer-to-peer and does not need the socket. Only tear down
+      // when the call never got connected; otherwise quietly reconnect.
+      _signal.onDisconnected = () {
+        if (_ended) return;
+        if (_connectedAt == null) {
           _finish('Signaling disconnected', notify: false);
+          return;
+        }
+        if (mounted) setState(() => _status = 'Connection interrupted…');
+        unawaited(_reconnectSignaling());
+      };
+      _signal.onReconnected = () {
+        if (_ended || _connectedAt == null) return;
+        if (mounted && _rtc.peerConnection != null) {
+          setState(() => _status = 'Connected');
+        }
+      };
       _rtc.onIceCandidate = (c) {
         if (!_ended && c.candidate != null && c.candidate!.isNotEmpty) {
           if (_usingFirestoreSignaling) {
@@ -186,12 +206,29 @@ class _OneToOneCallScreenState extends ConsumerState<OneToOneCallScreen> {
         }
       };
       _rtc.onAddRemoteStream = (_) {
-        if (mounted && !_ended) setState(() {});
+        if (!mounted || _ended) return;
+        unawaited(CallRingtoneService.instance.stop());
+        if (_connectedAt == null) {
+          _connectedAt = DateTime.now();
+          _timer?.cancel();
+          _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+            if (mounted) {
+              setState(
+                () => _seconds = DateTime.now()
+                    .difference(_connectedAt!)
+                    .inSeconds,
+              );
+            }
+          });
+        }
+        setState(() => _status = 'Connected');
       };
       _rtc.onConnectionStateChange = (state) {
         if (!mounted || _ended) return;
         if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
           unawaited(CallRingtoneService.instance.stop());
+          _iceWatchdog?.cancel();
+          _iceRestarted = false;
           if (_connectedAt == null) {
             _connectedAt = DateTime.now();
             _timer = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -207,12 +244,13 @@ class _OneToOneCallScreenState extends ConsumerState<OneToOneCallScreen> {
           setState(() => _status = 'Connected');
         } else if (state ==
             RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
-          _finish(
-            'Connection failed. Check your network and TURN configuration.',
-          );
+          // Transient ICE failure: try an ICE restart before giving up so a
+          // network switch (wifi↔mobile) does not hang up the call.
+          unawaited(_recoverConnection());
         } else if (state ==
             RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
           setState(() => _status = 'Connection interrupted…');
+          _scheduleIceWatchdog();
         }
       };
 
@@ -312,11 +350,14 @@ class _OneToOneCallScreenState extends ConsumerState<OneToOneCallScreen> {
         'updatedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
     } else {
+      final existing = await doc.get();
+      final existingStatus = existing.data()?['status']?.toString();
       await doc.set({
         'callerUid': uid,
         'calleeUid': widget.targetUid,
         'isVideo': widget.isVideo,
-        'status': 'ringing',
+        if (existingStatus == null || existingStatus.isEmpty)
+          'status': 'ringing',
         'createdAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
     }
@@ -326,6 +367,28 @@ class _OneToOneCallScreenState extends ConsumerState<OneToOneCallScreen> {
         if (_ended || !mounted) return;
         final data = snap.data();
         if (data == null) return;
+        final upgradeRoom = data['upgradeToGroupRoom']?.toString();
+        if (upgradeRoom != null && upgradeRoom.isNotEmpty) {
+          _ended = true;
+          unawaited(CallRingtoneService.instance.stop());
+          for (final sub in _fsSubs) {
+            unawaited(sub.cancel());
+          }
+          _fsSubs.clear();
+          _timer?.cancel();
+          unawaited(_rtc.dispose());
+          if (mounted) {
+            context.pushReplacement(
+              '/calls/group',
+              extra: {
+                'roomId': upgradeRoom,
+                'name': 'Group Call',
+                'video': _video || widget.isVideo,
+              },
+            );
+          }
+          return;
+        }
         final status = data['status']?.toString();
         if (status == 'declined') {
           _finish(
@@ -344,19 +407,27 @@ class _OneToOneCallScreenState extends ConsumerState<OneToOneCallScreen> {
           return;
         }
 
-        if (!widget.isIncoming && status == 'accepted' && !_fsOfferSent) {
-          _fsOfferSent = true;
+        if (!widget.isIncoming && status == 'accepted' && _fsOfferSent.isEmpty) {
+          _fsOfferSent = 'sent';
           unawaited(_offer());
         }
-        if (widget.isIncoming && data['offer'] is Map && !_fsOfferHandled) {
-          _fsOfferHandled = true;
-          unawaited(_answer(Map<String, dynamic>.from(data['offer'] as Map)));
+        if (widget.isIncoming && data['offer'] is Map) {
+          final offerSdp = (data['offer'] as Map)['sdp']?.toString() ?? '';
+          if (offerSdp.isNotEmpty && offerSdp != _fsOfferHandled) {
+            // Track the exact SDP (not a bool) so a renegotiated offer after
+            // an ICE restart is handled too.
+            _fsOfferHandled = offerSdp;
+            unawaited(_answer(Map<String, dynamic>.from(data['offer'] as Map)));
+          }
         }
-        if (!widget.isIncoming && data['answer'] is Map && !_fsAnswerHandled) {
-          _fsAnswerHandled = true;
-          unawaited(
-            _remoteAnswer(Map<String, dynamic>.from(data['answer'] as Map)),
-          );
+        if (!widget.isIncoming && data['answer'] is Map) {
+          final answerSdp = (data['answer'] as Map)['sdp']?.toString() ?? '';
+          if (answerSdp.isNotEmpty && answerSdp != _fsAnswerHandled) {
+            _fsAnswerHandled = answerSdp;
+            unawaited(
+              _remoteAnswer(Map<String, dynamic>.from(data['answer'] as Map)),
+            );
+          }
         }
       }),
     );
@@ -387,9 +458,9 @@ class _OneToOneCallScreenState extends ConsumerState<OneToOneCallScreen> {
     );
   }
 
-  Future<void> _offer() async {
+  Future<void> _offer({bool iceRestart = false}) async {
     try {
-      final offer = await _rtc.createOffer();
+      final offer = await _rtc.createOffer(iceRestart: iceRestart);
       if (!_ended) {
         final sdp = {'sdp': offer.sdp, 'type': offer.type};
         if (_usingFirestoreSignaling) {
@@ -402,6 +473,71 @@ class _OneToOneCallScreenState extends ConsumerState<OneToOneCallScreen> {
       }
     } catch (e) {
       _fail(e);
+    }
+  }
+
+  /// Tries to recover a broken peer connection with an ICE restart instead of
+  /// hanging up. Only the offerer renegotiates; the answerer just restarts
+  /// ICE and waits for the new offer.
+  Future<void> _recoverConnection() async {
+    if (_ended || _rtc.peerConnection == null) return;
+    if (_connectedAt == null) {
+      // Never connected: no media to preserve, fail normally.
+      _finish('Connection failed. Check your network and TURN configuration.');
+      return;
+    }
+    if (_iceRestarted) {
+      _finish('Connection lost.');
+      return;
+    }
+    _iceRestarted = true;
+    _iceWatchdog?.cancel();
+    if (mounted) setState(() => _status = 'Reconnecting…');
+    await _rtc.restartIce();
+    if (_ended) return;
+    if (!widget.isIncoming) {
+      // We created the original offer: drive the renegotiation.
+      await _offer(iceRestart: true);
+    }
+    // Give the restart up to 20s to re-establish media before giving up.
+    _scheduleIceWatchdog(timeout: const Duration(seconds: 20), giveUp: true);
+  }
+
+  /// If the peer connection stays interrupted for [timeout], attempt
+  /// recovery; with [giveUp] set, end the call when recovery already failed.
+  void _scheduleIceWatchdog({
+    Duration timeout = const Duration(seconds: 12),
+    bool giveUp = false,
+  }) {
+    _iceWatchdog?.cancel();
+    _iceWatchdog = Timer(timeout, () {
+      if (_ended || !mounted) return;
+      final state = _rtc.peerConnection?.connectionState;
+      if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+        return;
+      }
+      if (giveUp) {
+        _finish('Connection lost.');
+      } else {
+        unawaited(_recoverConnection());
+      }
+    });
+  }
+
+  /// Reconnects the signaling socket in the background. The P2P media keeps
+  /// flowing meanwhile, so the call itself is not affected.
+  Future<void> _reconnectSignaling() async {
+    if (_ended || _usingFirestoreSignaling) return;
+    _reconnectRetry?.cancel();
+    for (var attempt = 0; attempt < 3 && !_ended; attempt++) {
+      await Future<void>.delayed(Duration(seconds: 2 * (attempt + 1)));
+      if (_ended) return;
+      try {
+        await _signal.connect().timeout(const Duration(seconds: 8));
+        if (_signal.socket?.connected == true) return;
+      } catch (_) {
+        // Try again; the call continues over the existing P2P media.
+      }
     }
   }
 
@@ -463,6 +599,8 @@ class _OneToOneCallScreenState extends ConsumerState<OneToOneCallScreen> {
     );
     _signal.clearCallHandlers();
     _timer?.cancel();
+    _iceWatchdog?.cancel();
+    _reconnectRetry?.cancel();
     if (mounted) {
       ScaffoldMessenger.of(
         context,
@@ -545,6 +683,8 @@ class _OneToOneCallScreenState extends ConsumerState<OneToOneCallScreen> {
     _ended = true;
     _signal.clearCallHandlers();
     _timer?.cancel();
+    _iceWatchdog?.cancel();
+    _reconnectRetry?.cancel();
     if (!_initializing) unawaited(_rtc.dispose());
     super.dispose();
   }
@@ -572,40 +712,33 @@ class _OneToOneCallScreenState extends ConsumerState<OneToOneCallScreen> {
   }
 
   Future<void> _inviteParticipant(String targetUid, String targetName) async {
-    final currentUid = FirebaseAuth.instance.currentUser?.uid;
-    if (currentUid == null || currentUid.isEmpty) return;
+    final currentUser = FirebaseAuth.instance.currentUser;
+    final currentUid = currentUser?.uid ?? '';
+    if (currentUid.isEmpty) return;
     try {
-      final inviteCallId =
-          '${widget.callId}_inv_${DateTime.now().millisecondsSinceEpoch}';
-      await FirebaseFirestore.instance
-          .collection('calls')
-          .doc(inviteCallId)
-          .set({
-            'callId': inviteCallId,
-            'callerUid': currentUid,
-            'calleeUid': targetUid,
-            'receiverUid': targetUid,
-            'participantUids': [currentUid, targetUid],
-            'type': _video ? 'video' : 'audio',
-            'status': 'ongoing',
-            'roomId': widget.callId,
-            'startedAt': FieldValue.serverTimestamp(),
-            'createdAt': FieldValue.serverTimestamp(),
-          });
-      await FirebaseFirestore.instance
-          .collection('calls')
-          .doc(inviteCallId)
-          .collection('signals')
-          .doc('session')
-          .set({
-            'callId': inviteCallId,
-            'callerUid': currentUid,
-            'calleeUid': targetUid,
-            'type': _video ? 'video' : 'audio',
-            'status': 'ringing',
-            'roomId': widget.callId,
-            'createdAt': FieldValue.serverTimestamp(),
-          });
+      final groupRoomId = 'call_${widget.callId}';
+      await ref.read(callRepositoryProvider).startGroupCall(
+        roomId: groupRoomId,
+        groupName: 'Group Call',
+        type: (_video || widget.isVideo) ? CallType.video : CallType.voice,
+        participants: [
+          CallParticipant(
+            uid: currentUid,
+            name: currentUser?.displayName ?? 'You',
+            photoUrl: currentUser?.photoURL,
+          ),
+          CallParticipant(
+            uid: widget.targetUid,
+            name: widget.targetName,
+            photoUrl: widget.targetPhotoUrl,
+          ),
+          CallParticipant(uid: targetUid, name: targetName),
+        ],
+      );
+      await _sessionSignalDoc().set({
+        'upgradeToGroupRoom': groupRoomId,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
       final convId = await ref
           .read(chatRepositoryProvider)
           .ensureDirectConversation(firstUid: currentUid, secondUid: targetUid);
@@ -615,14 +748,29 @@ class _OneToOneCallScreenState extends ConsumerState<OneToOneCallScreen> {
           .collection('messages')
           .add({
             'senderUid': currentUid,
+            'conversationId': convId,
             'text':
-                '${_video ? '📹' : '📞'} Invited you to join a ${_video ? 'video' : 'voice'} call (Room: ${widget.callId})',
+                '${_video ? '📹' : '📞'} Invited you to join a ${_video ? 'video' : 'voice'} call',
             'type': 'text',
-            'createdAt': FieldValue.serverTimestamp(),
+            'createdAt': DateTime.now().toIso8601String(),
           });
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Invited $targetName to the call')),
+      _ended = true;
+      unawaited(CallRingtoneService.instance.stop());
+      for (final sub in _fsSubs) {
+        unawaited(sub.cancel());
+      }
+      _fsSubs.clear();
+      _timer?.cancel();
+      await _rtc.dispose();
+      if (!mounted) return;
+      context.pushReplacement(
+        '/calls/group',
+        extra: {
+          'roomId': groupRoomId,
+          'name': 'Group Call',
+          'video': _video || widget.isVideo,
+        },
       );
     } catch (e) {
       if (!mounted) return;
@@ -634,13 +782,16 @@ class _OneToOneCallScreenState extends ConsumerState<OneToOneCallScreen> {
 
   void _openInviteSheet() {
     final currentUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    final palette = context.palette;
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: const Color(0xFF1A162B),
+      backgroundColor: palette.overlay,
+      constraints: const BoxConstraints(maxWidth: 540),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) {
+        final sheetPalette = ctx.palette;
         final h = MediaQuery.sizeOf(ctx).height;
         return SafeArea(
           child: SizedBox(
@@ -648,18 +799,18 @@ class _OneToOneCallScreenState extends ConsumerState<OneToOneCallScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Padding(
-                  padding: EdgeInsets.fromLTRB(16, 16, 16, 10),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
                   child: Text(
                     'Invite to Call',
                     style: TextStyle(
-                      color: Colors.white,
+                      color: sheetPalette.textPrimary,
                       fontSize: 16,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
                 ),
-                const Divider(color: Colors.white12, height: 1),
+                Divider(color: sheetPalette.border, height: 1),
                 Expanded(
                   child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
                     stream: FirebaseFirestore.instance
@@ -677,10 +828,10 @@ class _OneToOneCallScreenState extends ConsumerState<OneToOneCallScreen> {
                           )
                           .toList();
                       if (docs.isEmpty) {
-                        return const Center(
+                        return Center(
                           child: Text(
                             'No other users available to invite',
-                            style: TextStyle(color: Colors.white60),
+                            style: TextStyle(color: sheetPalette.textSecondary),
                           ),
                         );
                       }
@@ -705,12 +856,12 @@ class _OneToOneCallScreenState extends ConsumerState<OneToOneCallScreen> {
                             ),
                             title: Text(
                               name,
-                              style: const TextStyle(color: Colors.white),
+                              style: TextStyle(color: sheetPalette.textPrimary),
                             ),
                             subtitle: Text(
                               'Postgram account',
-                              style: const TextStyle(
-                                color: Colors.white54,
+                              style: TextStyle(
+                                color: sheetPalette.textSecondary,
                                 fontSize: 12,
                               ),
                             ),
@@ -720,8 +871,8 @@ class _OneToOneCallScreenState extends ConsumerState<OneToOneCallScreen> {
                                 unawaited(_inviteParticipant(doc.id, name));
                               },
                               style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFF7C3AED),
-                                foregroundColor: Colors.white,
+                                backgroundColor: sheetPalette.brand,
+                                foregroundColor: sheetPalette.onBrand,
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 14,
                                   vertical: 6,
@@ -750,167 +901,393 @@ class _OneToOneCallScreenState extends ConsumerState<OneToOneCallScreen> {
       '${(_seconds ~/ 60).toString().padLeft(2, '0')}:${(_seconds % 60).toString().padLeft(2, '0')}';
   @override
   Widget build(BuildContext context) {
+    final palette = context.palette;
     final remoteStream = _rtc.remoteRenderer.srcObject;
     final hasRemoteVideo =
         remoteStream != null && remoteStream.getVideoTracks().isNotEmpty;
     final showRemoteVideo =
         _ready && hasRemoteVideo && (_video || widget.isVideo);
+
+    // Keep dark video-call chrome while remote video is visible so media stays
+    // clear and readable; adapt to the active Postgram theme when showing the
+    // avatar / audio-call view.
+    final overlayTextColor =
+        showRemoteVideo ? palette.onMedia : palette.textPrimary;
+    final overlaySubtextColor = showRemoteVideo
+        ? palette.onMedia.withValues(alpha: 0.78)
+        : palette.textSecondary;
+    final controlSurface = showRemoteVideo
+        ? Colors.black.withValues(alpha: 0.48)
+        : palette.elevated;
+    final controlForeground =
+        showRemoteVideo ? palette.onMedia : palette.textPrimary;
+    final controlBorder = showRemoteVideo
+        ? Border.all(color: palette.onMedia.withValues(alpha: 0.18))
+        : Border.all(color: palette.border);
+
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _finish('Call ended');
       },
       child: Scaffold(
-        backgroundColor: Colors.black,
-        body: Stack(
-          fit: StackFit.expand,
-          children: [
-            if (showRemoteVideo)
-              RTCVideoView(
-                _rtc.remoteRenderer,
-                objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-              )
-            else
-              Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    AvatarWidget(
-                      photoUrl: widget.targetPhotoUrl,
-                      name: widget.targetName,
-                      radius: 60,
-                    ),
-                    const SizedBox(height: 20),
-                    Text(
-                      widget.targetName,
-                      style: const TextStyle(color: Colors.white, fontSize: 24),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      _connectedAt == null ? _status : 'Connected · $_duration',
-                      style: const TextStyle(color: Colors.white70),
-                    ),
-                  ],
-                ),
-              ),
-            if (_ready && _video)
-              Positioned(
-                top: 90,
-                right: 16,
-                width: 110,
-                height: 155,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(14),
-                  child: applyCallPreviewEffect(
-                    RTCVideoView(
-                      _rtc.localRenderer,
-                      mirror: _rtc.isFrontCamera,
-                      objectFit:
-                          RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-                    ),
-                    _backgroundEffect,
+        backgroundColor: showRemoteVideo ? Colors.black : palette.background,
+        body: LayoutBuilder(
+          builder: (context, constraints) {
+            final isCompact = constraints.maxWidth < 360;
+            final isWide = constraints.maxWidth >= 600;
+            final pipWidth = (constraints.maxWidth * (isWide ? 0.18 : 0.28))
+                .clamp(92.0, 200.0);
+            final pipHeight = pipWidth * 1.38;
+            final avatarRadius = isWide ? 72.0 : (isCompact ? 48.0 : 60.0);
+            final controlRadius = isCompact ? 22.0 : 26.0;
+
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                if (showRemoteVideo) ...[
+                  RTCVideoView(
+                    _rtc.remoteRenderer,
+                    objectFit:
+                        RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
                   ),
-                ),
-              ),
-            Positioned(
-              top: 45,
-              left: 18,
-              right: 64,
-              child: Text(
-                '${widget.targetName} · ${_connectedAt == null ? _status : _duration}',
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Colors.white, fontSize: 16),
-              ),
-            ),
-            Positioned(
-              top: 38,
-              right: 12,
-              child: PopupMenuButton<String>(
-                tooltip: 'Call options',
-                color: const Color(0xFF1F1B33),
-                icon: Container(
-                  width: 38,
-                  height: 38,
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.45),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(
-                    Icons.more_vert_rounded,
-                    color: Colors.white,
-                  ),
-                ),
-                onSelected: (value) {
-                  if (value == 'invite') {
-                    _openInviteSheet();
-                  }
-                },
-                itemBuilder: (_) => const [
-                  PopupMenuItem<String>(
-                    value: 'invite',
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.person_add_alt_1_rounded,
-                          color: Colors.white,
-                          size: 20,
+                  // Top scrim keeps caller title and menu readable over video.
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    height: 120,
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              Colors.black.withValues(alpha: 0.65),
+                              Colors.black.withValues(alpha: 0.0),
+                            ],
+                          ),
                         ),
-                        SizedBox(width: 10),
-                        Text('Invite', style: TextStyle(color: Colors.white)),
-                      ],
+                      ),
                     ),
                   ),
-                ],
-              ),
-            ),
-            Positioned(
-              bottom: 42,
-              left: 0,
-              right: 0,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                children: [
-                  _button(_muted ? Icons.mic_off : Icons.mic, () {
-                    _rtc.toggleMicrophone();
-                    setState(() => _muted = !_muted);
-                  }),
-                  _button(
-                    _video ? Icons.videocam : Icons.videocam_off,
-                    () => unawaited(_toggleVideoMode()),
-                  ),
-                  if (_video)
-                    _button(
-                      Icons.flip_camera_ios,
-                      () => unawaited(_switchCamera()),
+                  // Bottom scrim keeps call controls readable over bright video.
+                  Positioned(
+                    bottom: 0,
+                    left: 0,
+                    right: 0,
+                    height: 160,
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(gradient: palette.mediaInk),
+                      ),
                     ),
-                  _button(_speaker ? Icons.volume_up : Icons.volume_down, () {
-                    _rtc.toggleSpeaker();
-                    setState(() => _speaker = !_speaker);
-                  }),
-                  _button(
-                    Icons.call_end,
-                    () => _finish('Call ended'),
-                    color: Colors.red,
                   ),
-                ],
-              ),
-            ),
-          ],
+                ] else
+                  Center(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          AvatarWidget(
+                            photoUrl: widget.targetPhotoUrl,
+                            name: widget.targetName,
+                            radius: avatarRadius,
+                          ),
+                          const SizedBox(height: 20),
+                          Text(
+                            widget.targetName,
+                            textAlign: TextAlign.center,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: overlayTextColor,
+                              fontSize: isCompact ? 20 : 24,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            _connectedAt == null
+                                ? _status
+                                : 'Connected · $_duration',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: overlaySubtextColor,
+                              fontSize: 15,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                SafeArea(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (_ready && _video)
+                        Positioned(
+                          top: 56,
+                          right: 16,
+                          width: pipWidth,
+                          height: pipHeight,
+                          child: Container(
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: showRemoteVideo
+                                    ? palette.onMedia.withValues(alpha: 0.28)
+                                    : palette.border,
+                                width: 1.5,
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: palette.shadow,
+                                  blurRadius: 12,
+                                  offset: const Offset(0, 4),
+                                ),
+                              ],
+                            ),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(12.5),
+                              child: applyCallPreviewEffect(
+                                RTCVideoView(
+                                  _rtc.localRenderer,
+                                  mirror: _rtc.isFrontCamera,
+                                  objectFit: RTCVideoViewObjectFit
+                                      .RTCVideoViewObjectFitCover,
+                                ),
+                                _backgroundEffect,
+                              ),
+                            ),
+                          ),
+                        ),
+                      Positioned(
+                        top: 8,
+                        left: 16,
+                        right: 12,
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '${widget.targetName} · ${_connectedAt == null ? _status : _duration}',
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: overlayTextColor,
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w600,
+                                  shadows: showRemoteVideo
+                                      ? const [
+                                          Shadow(
+                                            blurRadius: 6,
+                                            color: Colors.black54,
+                                          ),
+                                        ]
+                                      : null,
+                                ),
+                              ),
+                            ),
+                            PopupMenuButton<String>(
+                              tooltip: 'Call options',
+                              color: palette.overlay,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                side: BorderSide(color: palette.border),
+                              ),
+                              icon: Container(
+                                width: 38,
+                                height: 38,
+                                decoration: BoxDecoration(
+                                  color: controlSurface,
+                                  shape: BoxShape.circle,
+                                  border: controlBorder,
+                                ),
+                                child: Icon(
+                                  Icons.more_vert_rounded,
+                                  color: controlForeground,
+                                  size: 20,
+                                ),
+                              ),
+                              onSelected: (value) {
+                                if (value == 'invite') {
+                                  _openInviteSheet();
+                                }
+                              },
+                              itemBuilder: (_) => [
+                                PopupMenuItem<String>(
+                                  value: 'invite',
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        Icons.person_add_alt_1_rounded,
+                                        color: palette.textPrimary,
+                                        size: 20,
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Text(
+                                        'Invite',
+                                        style: TextStyle(
+                                          color: palette.textPrimary,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      Positioned(
+                        bottom: isCompact ? 16 : 24,
+                        left: 16,
+                        right: 16,
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 460),
+                            child: Container(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: isCompact ? 8 : 14,
+                                vertical: 10,
+                              ),
+                              decoration: BoxDecoration(
+                                color: showRemoteVideo
+                                    ? Colors.black.withValues(alpha: 0.42)
+                                    : palette.surface,
+                                borderRadius: BorderRadius.circular(32),
+                                border: showRemoteVideo
+                                    ? Border.all(
+                                        color: palette.onMedia
+                                            .withValues(alpha: 0.14),
+                                      )
+                                    : Border.all(color: palette.border),
+                              ),
+                              child: Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceEvenly,
+                                children: [
+                                  _button(
+                                    icon: _muted ? Icons.mic_off : Icons.mic,
+                                    tooltip:
+                                        _muted ? 'Unmute microphone' : 'Mute microphone',
+                                    tap: () {
+                                      _rtc.toggleMicrophone();
+                                      setState(() => _muted = !_muted);
+                                    },
+                                    radius: controlRadius,
+                                    backgroundColor: _muted
+                                        ? (showRemoteVideo
+                                              ? palette.onMedia
+                                              : palette.textPrimary)
+                                        : controlSurface,
+                                    iconColor: _muted
+                                        ? (showRemoteVideo
+                                              ? DesignTokens.lightTextPrimary
+                                              : palette.background)
+                                        : controlForeground,
+                                    border: _muted ? null : controlBorder,
+                                  ),
+                                  _button(
+                                    icon: _video
+                                        ? Icons.videocam
+                                        : Icons.videocam_off,
+                                    tooltip: _video
+                                        ? 'Turn camera off'
+                                        : 'Turn camera on',
+                                    tap: () => unawaited(_toggleVideoMode()),
+                                    radius: controlRadius,
+                                    backgroundColor: !_video
+                                        ? (showRemoteVideo
+                                              ? palette.onMedia
+                                              : palette.textPrimary)
+                                        : controlSurface,
+                                    iconColor: !_video
+                                        ? (showRemoteVideo
+                                              ? DesignTokens.lightTextPrimary
+                                              : palette.background)
+                                        : controlForeground,
+                                    border: !_video ? null : controlBorder,
+                                  ),
+                                  if (_video)
+                                    _button(
+                                      icon: Icons.flip_camera_ios,
+                                      tooltip: 'Switch camera',
+                                      tap: () => unawaited(_switchCamera()),
+                                      radius: controlRadius,
+                                      backgroundColor: controlSurface,
+                                      iconColor: controlForeground,
+                                      border: controlBorder,
+                                    ),
+                                  _button(
+                                    icon: _speaker
+                                        ? Icons.volume_up
+                                        : Icons.volume_down,
+                                    tooltip: _speaker
+                                        ? 'Disable speaker'
+                                        : 'Enable speaker',
+                                    tap: () {
+                                      _rtc.toggleSpeaker();
+                                      setState(() => _speaker = !_speaker);
+                                    },
+                                    radius: controlRadius,
+                                    backgroundColor: _speaker
+                                        ? palette.brand
+                                        : controlSurface,
+                                    iconColor: _speaker
+                                        ? palette.onBrand
+                                        : controlForeground,
+                                    border: _speaker ? null : controlBorder,
+                                  ),
+                                  _button(
+                                    icon: Icons.call_end,
+                                    tooltip: 'End call',
+                                    tap: () => _finish('Call ended'),
+                                    radius: controlRadius,
+                                    backgroundColor: palette.negative,
+                                    iconColor: palette.onBrand,
+                                    enabledWhenNotReady: true,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
         ),
       ),
     );
   }
 
-  Widget _button(
-    IconData icon,
-    VoidCallback tap, {
-    Color color = Colors.white24,
-  }) => CircleAvatar(
-    radius: 25,
-    backgroundColor: color,
+  Widget _button({
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback tap,
+    required double radius,
+    required Color backgroundColor,
+    required Color iconColor,
+    Border? border,
+    bool enabledWhenNotReady = false,
+  }) => Container(
+    width: radius * 2,
+    height: radius * 2,
+    decoration: BoxDecoration(
+      color: backgroundColor,
+      shape: BoxShape.circle,
+      border: border,
+    ),
     child: IconButton(
-      onPressed: _ready || icon == Icons.call_end ? tap : null,
-      icon: Icon(icon, color: Colors.white),
+      tooltip: tooltip,
+      onPressed: _ready || enabledWhenNotReady ? tap : null,
+      icon: Icon(icon, color: iconColor, size: radius * 0.88),
+      padding: EdgeInsets.zero,
     ),
   );
 

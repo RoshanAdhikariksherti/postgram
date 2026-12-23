@@ -1,6 +1,10 @@
+import 'dart:typed_data';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
+import 'package:postgram/core/services/storage/media_storage_service.dart';
 import 'package:postgram/features/audio_library/models/audio_track_model.dart';
 
 final audioLibraryRepositoryProvider = Provider<AudioLibraryRepository>((ref) {
@@ -95,40 +99,65 @@ class AudioLibraryRepository {
     await _tracks.doc(track.id).update({'usesCount': FieldValue.increment(1)});
   }
 
-  /// Creates demo tracks when the library is empty so the screen is usable
-  /// right away. Authenticated create only; safe to run repeatedly.
-  Future<void> ensureDemoTracks() async {
-    final uid = _uid;
-    if (uid.isEmpty) throw StateError('Sign in first.');
-    final existing = await _tracks.limit(1).get();
-    if (existing.docs.isNotEmpty) return;
-    final demo = [
-      ('SoundHelix Song 1', 'T. Schürger', 372, 'trending', true),
-      ('SoundHelix Song 2', 'T. Schürger', 426, 'trending', true),
-      ('SoundHelix Song 3', 'T. Schürger', 344, 'for_you', false),
-      ('SoundHelix Song 5', 'T. Schürger', 389, 'for_you', false),
-      ('SoundHelix Song 8', 'T. Schürger', 411, 'for_you', false),
-    ];
-    for (var i = 0; i < demo.length; i++) {
-      final (title, artist, seconds, category, trending) = demo[i];
-      await _tracks.add({
-        'title': title,
-        'artist': artist,
-        'artistPhotoUrl': null,
-        'coverImageUrl': 'https://picsum.photos/seed/postgram-audio-$i/300/300',
-        'audioUrl':
-            'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-${i + 1}.mp3',
-        'durationSeconds': seconds,
-        'isVerified': true,
-        'isTrending': trending,
-        'likesCount': 0,
-        'usesCount': trending ? 1200 + i * 300 : 40 + i * 10,
-        'createdAt': DateTime.now().toIso8601String(),
-        'category': category,
-        'ownerUid': uid,
-        'likedByUids': <String>[],
-        'savedByUids': <String>[],
-      });
+  /// Uploads a user's original audio file to Cloudinary and registers it in Firestore.
+  Future<AudioTrackModel> uploadOriginalAudio({
+    required String title,
+    required String artist,
+    required Uint8List audioBytes,
+    required String fileName,
+    Uint8List? coverBytes,
+    Duration duration = const Duration(seconds: 30),
+  }) async {
+    final user = _auth.currentUser;
+    if (user == null) throw StateError('Sign in to upload audio.');
+
+    final storage = MediaStorageService();
+    final audioUpload = await storage.uploadAudioBytes(
+      audioBytes,
+      folder: 'audio_library/${user.uid}',
+      fileName: '${DateTime.now().millisecondsSinceEpoch}_$fileName',
+      maxBytes: MediaSizeLimits.libraryMaxAudioBytes,
+    );
+
+    String? coverUrl;
+    if (coverBytes != null && coverBytes.isNotEmpty) {
+      final coverUpload = await storage.uploadImageBytes(
+        coverBytes,
+        folder: 'audio_library/${user.uid}/covers',
+        fileName: '${DateTime.now().millisecondsSinceEpoch}_cover.jpg',
+        maxBytes: MediaSizeLimits.postMaxImageBytes,
+      );
+      coverUrl = coverUpload.url;
     }
+
+    final doc = _tracks.doc();
+    final track = AudioTrackModel(
+      id: doc.id,
+      title: title.trim(),
+      artist: artist.trim().isEmpty
+          ? (user.displayName ?? user.email?.split('@').first ?? 'Creator')
+          : artist.trim(),
+      artistPhotoUrl: user.photoURL,
+      coverImageUrl: coverUrl,
+      audioUrl: audioUpload.url,
+      duration: duration,
+      isVerified: false,
+      isTrending: false,
+      likesCount: 0,
+      usesCount: 0,
+      createdAt: DateTime.now(),
+      category: 'original',
+      ownerUid: user.uid,
+    );
+    await doc.set(track.toFirestore());
+    return track;
+  }
+
+  Future<void> deleteTrack(AudioTrackModel track) async {
+    final uid = _uid;
+    if (uid.isEmpty || track.ownerUid != uid) {
+      throw StateError('You can only delete your own audio tracks.');
+    }
+    await _tracks.doc(track.id).delete();
   }
 }

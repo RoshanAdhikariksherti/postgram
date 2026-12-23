@@ -6,8 +6,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
+import 'package:postgram/features/groups/providers/group_discovery_provider.dart';
 import 'package:postgram/features/groups/repositories/group_repository.dart';
 import 'package:postgram/shared/models/group_model.dart';
+import 'package:postgram/shared/models/post_model.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 
 final _groupStreamProvider3 =
@@ -168,90 +170,190 @@ class _GroupMediaScreenState extends ConsumerState<GroupMediaScreen> {
           ),
           const SizedBox(height: 12),
 
-          // Media grid (masonry 2-column feel)
+          // Media grid built from real group posts.
           Expanded(
-            child: GridView.builder(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              gridDelegate:
-                  const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                mainAxisSpacing: 10,
-                crossAxisSpacing: 10,
-                childAspectRatio: 0.82,
-              ),
-              itemCount: 12,
-              itemBuilder: (context, index) {
-                final isDoc = _filter == 'Files' || (_filter == 'All' && index % 3 == 2);
-                final double h = 110 + (index % 3) * 60.0;
-
-                return Container(
-                  decoration: BoxDecoration(
-                    color: context.palette.surface,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: context.palette.border),
+            child: ref
+                .watch(groupPostsProvider(widget.groupId))
+                .when(
+                  loading: () => const Center(
+                    child: CircularProgressIndicator(color: purplePrimary),
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // Media preview
-                      Container(
-                        height: h.clamp(110, 230),
-                        decoration: BoxDecoration(
-                          color: context.palette.brandSoft,
-                          borderRadius: const BorderRadius.vertical(
-                              top: Radius.circular(16)),
-                          gradient: LinearGradient(
-                            begin: Alignment.topLeft,
-                            end: Alignment.bottomRight,
-                            colors: [
-                              context.palette.brandSoft,
-                              const Color(0xFFDDD6FE)
-                                  .withValues(alpha: 0.5),
+                  error: (e, _) => Center(
+                    child: Text(
+                      'Could not load group media',
+                      style: TextStyle(color: context.palette.textSecondary),
+                    ),
+                  ),
+                  data: (posts) {
+                    final items = _buildMediaItems(posts);
+                    if (items.isEmpty) {
+                      return ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        children: [
+                          const SizedBox(height: 80),
+                          Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.photo_library_outlined,
+                                  size: 56,
+                                  color: context.palette.textMuted,
+                                ),
+                                const SizedBox(height: 12),
+                                Text(
+                                  'No media shared yet',
+                                  style: TextStyle(
+                                    color: context.palette.textPrimary,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Photos and videos posted in this group appear here.',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: context.palette.textSecondary,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      );
+                    }
+                    return GridView.builder(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      gridDelegate:
+                          const SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 2,
+                        mainAxisSpacing: 10,
+                        crossAxisSpacing: 10,
+                        childAspectRatio: 0.82,
+                      ),
+                      itemCount: items.length,
+                      itemBuilder: (context, index) {
+                        final item = items[index];
+                        return Container(
+                          decoration: BoxDecoration(
+                            color: context.palette.surface,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: context.palette.border),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: ClipRRect(
+                                  borderRadius: const BorderRadius.vertical(
+                                    top: Radius.circular(16),
+                                  ),
+                                  child: Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      Image.network(
+                                        item.url,
+                                        fit: BoxFit.cover,
+                                        cacheWidth: 400,
+                                        errorBuilder: (_, __, ___) => Container(
+                                          color: context.palette.brandSoft,
+                                          child: Icon(
+                                            item.isVideo
+                                                ? Icons.broken_image_outlined
+                                                : Icons.image_outlined,
+                                            color: purplePrimary,
+                                          ),
+                                        ),
+                                      ),
+                                      if (item.isVideo)
+                                        const Center(
+                                          child: Icon(
+                                            Icons.play_circle_outline,
+                                            size: 40,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.all(8),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      item.sharedBy,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: context.palette.textPrimary,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    Text(
+                                      item.timeLabel,
+                                      style: TextStyle(
+                                        color: context.palette.textMuted,
+                                        fontSize: 10,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
                             ],
                           ),
-                        ),
-                        child: Center(
-                          child: isDoc
-                              ? const Icon(Icons.description_outlined,
-                                  size: 40, color: purplePrimary)
-                              : (_filter == 'Videos' || (_filter == 'All' && index % 3 == 1))
-                                  ? const Icon(Icons.play_circle_outline,
-                                      size: 40, color: purplePrimary)
-                                  : const Icon(Icons.image_outlined,
-                                      size: 40, color: purplePrimary),
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.all(8),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                                isDoc
-                                    ? 'Document-${index + 1}.pdf'
-                                    : 'Shared by Alex ${index % 4 == 0 ? '• Today' : '• Mar ${10 + index}'}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                    color: context.palette.textPrimary,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600)),
-                            Text('${24 + index} reactions',
-                                style: TextStyle(
-                                    color: context.palette.textMuted,
-                                    fontSize: 10)),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              },
-            ),
+                        );
+                      },
+                    );
+                  },
+                ),
           ),
         ],
       ),
     );
+  }
+
+  /// Flatten a group's posts into displayable media tiles, applying the active
+  /// filter (All / Photos / Videos) and sort (Recent / Oldest).
+  List<_GroupMediaItem> _buildMediaItems(List<PostModel> posts) {
+    final items = <_GroupMediaItem>[];
+    for (final post in posts) {
+      if (_filter != 'Videos') {
+        for (final url in post.mediaUrls) {
+          if (url.isNotEmpty) {
+            items.add(
+              _GroupMediaItem(
+                url: url,
+                isVideo: false,
+                sharedBy: post.displayNameOrUsername,
+                createdAt: post.createdAt,
+              ),
+            );
+          }
+        }
+      }
+      if (_filter != 'Photos' &&
+          (post.videoUrl ?? '').isNotEmpty) {
+        items.add(
+          _GroupMediaItem(
+            url: post.videoUrl!,
+            isVideo: true,
+            sharedBy: post.displayNameOrUsername,
+            createdAt: post.createdAt,
+          ),
+        );
+      }
+    }
+    items.sort(
+      (a, b) => _sort == 'Oldest'
+          ? a.createdAt.compareTo(b.createdAt)
+          : b.createdAt.compareTo(a.createdAt),
+    );
+    return items;
   }
 
   void _pickSharedBy() {
@@ -344,6 +446,13 @@ class GroupPinnedMessagesScreen extends ConsumerWidget {
             separatorBuilder: (_, __) => const SizedBox(height: 12),
             itemBuilder: (context, index) {
               final pin = pinned[index];
+              final sender = (pin['senderName'] as String?) ??
+                  (pin['author'] as String?) ??
+                  'Member';
+              final pinText = (pin['text'] as String?) ?? '';
+              final timeLabel = _formatPinnedTime(
+                pin['pinnedAt'] as String? ?? pin['time'] as String?,
+              );
               return Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
@@ -359,26 +468,65 @@ class GroupPinnedMessagesScreen extends ConsumerWidget {
                         const Icon(Icons.push_pin,
                             color: purplePrimary, size: 15),
                         const SizedBox(width: 6),
-                        Text(pin['author'] ?? 'Member',
-                            style: TextStyle(
-                                color: context.palette.textPrimary,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.bold)),
-                        const Spacer(),
-                        Text(pin['time'] ?? '2h ago',
-                            style: TextStyle(
-                                color: context.palette.textMuted, fontSize: 10)),
-                        IconButton(
+                        Expanded(
+                          child: Text(sender,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  color: context.palette.textPrimary,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.bold)),
+                        ),
+                        if (timeLabel.isNotEmpty)
+                          Text(timeLabel,
+                              style: TextStyle(
+                                  color: context.palette.textMuted, fontSize: 10)),
+                        PopupMenuButton<String>(
                           icon: Icon(Icons.more_horiz,
                               size: 16, color: context.palette.textMuted),
-                          onPressed: () => ref
-                              .read(groupRepositoryProvider)
-                              .unpinMessage(groupId, pin['id']),
+                          onSelected: (action) async {
+                            if (action == 'copy') {
+                              await Clipboard.setData(ClipboardData(text: pinText));
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('Message copied')),
+                                );
+                              }
+                            } else if (action == 'unpin') {
+                              try {
+                                await ref
+                                    .read(groupRepositoryProvider)
+                                    .unpinMessage(groupId, pin['id'] as String);
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(content: Text('Message unpinned')),
+                                  );
+                                }
+                              } catch (_) {
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                        content: Text('Could not unpin message')),
+                                  );
+                                }
+                              }
+                            }
+                          },
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(
+                              value: 'copy',
+                              child: Text('Copy text'),
+                            ),
+                            PopupMenuItem(
+                              value: 'unpin',
+                              child: Text('Unpin message'),
+                            ),
+                          ],
                         ),
                       ],
                     ),
                     const SizedBox(height: 8),
-                    Text(pin['text'] ?? '',
+                    Text(pinText,
                         style: TextStyle(
                             color: context.palette.textSecondary,
                             fontSize: 13,
@@ -392,6 +540,42 @@ class GroupPinnedMessagesScreen extends ConsumerWidget {
       ),
     );
   }
+}
+
+/// A single media tile derived from a group post.
+class _GroupMediaItem {
+  final String url;
+  final bool isVideo;
+  final String sharedBy;
+  final DateTime createdAt;
+
+  const _GroupMediaItem({
+    required this.url,
+    required this.isVideo,
+    required this.sharedBy,
+    required this.createdAt,
+  });
+
+  String get timeLabel {
+    final diff = DateTime.now().difference(createdAt);
+    if (diff.inMinutes < 1) return 'Just now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+    if (diff.inHours < 24) return '${diff.inHours}h ago';
+    if (diff.inDays < 7) return '${diff.inDays}d ago';
+    return '${createdAt.year}-${createdAt.month.toString().padLeft(2, '0')}-${createdAt.day.toString().padLeft(2, '0')}';
+  }
+}
+
+String _formatPinnedTime(String? raw) {
+  if (raw == null || raw.isEmpty) return '';
+  final dt = DateTime.tryParse(raw);
+  if (dt == null) return raw;
+  final diff = DateTime.now().difference(dt);
+  if (diff.inMinutes < 1) return 'Just now';
+  if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+  if (diff.inHours < 24) return '${diff.inHours}h ago';
+  if (diff.inDays < 7) return '${diff.inDays}d ago';
+  return '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
 }
 
 final _pinnedMessagesProvider = StreamProvider.autoDispose
@@ -412,8 +596,13 @@ class GroupInviteLinkScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     const purplePrimary = Color(0xFF6D28D9);
     final groupAsync = ref.watch(_groupStreamProvider3(groupId));
-                final link = groupAsync.valueOrNull?.inviteLink ??
-        'https://postgram.app/g/$groupId';
+    final rawLink = groupAsync.valueOrNull?.inviteLink;
+    final hasActiveLink = rawLink != null && rawLink.isNotEmpty;
+    final link = hasActiveLink
+        ? rawLink
+        : (rawLink == ''
+            ? 'Invite link is currently disabled'
+            : 'https://postgram.app/join/group/$groupId');
 
     return Scaffold(
       backgroundColor: context.palette.background,
@@ -469,12 +658,14 @@ class GroupInviteLinkScreen extends ConsumerWidget {
             SizedBox(
               width: double.infinity,
               child: ElevatedButton.icon(
-                onPressed: () {
-                  Clipboard.setData(ClipboardData(text: link));
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Invite link copied')),
-                  );
-                },
+                onPressed: rawLink == ''
+                    ? null
+                    : () {
+                        Clipboard.setData(ClipboardData(text: link));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Invite link copied')),
+                        );
+                      },
                 style: ElevatedButton.styleFrom(
                   backgroundColor: purplePrimary,
                   foregroundColor: Colors.white,
@@ -492,13 +683,15 @@ class GroupInviteLinkScreen extends ConsumerWidget {
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
-                onPressed: () {
-                  Clipboard.setData(ClipboardData(text: link));
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                        content: Text('Link copied — share it anywhere')),
-                  );
-                },
+                onPressed: rawLink == ''
+                    ? null
+                    : () {
+                        Clipboard.setData(ClipboardData(text: link));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                              content: Text('Link copied — share it anywhere')),
+                        );
+                      },
                 style: OutlinedButton.styleFrom(
                   foregroundColor: purplePrimary,
                   side: const BorderSide(color: purplePrimary),
@@ -524,13 +717,24 @@ class GroupInviteLinkScreen extends ConsumerWidget {
                 'Generate new link?',
                 'The current invite link will stop working. Anyone who already has the old link will not be able to join.',
                 'Generate',
-                () {
-                  ref
-                      .read(groupRepositoryProvider)
-                      .updateGroupInfo(groupId: groupId);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('New invite link generated')),
-                  );
+                () async {
+                  try {
+                    await ref
+                        .read(groupRepositoryProvider)
+                        .regenerateInviteLink(groupId);
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('New invite link generated')),
+                      );
+                    }
+                  } catch (_) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                            content: Text('Could not generate new invite link')),
+                      );
+                    }
+                  }
                 },
               ),
             ),
@@ -543,10 +747,24 @@ class GroupInviteLinkScreen extends ConsumerWidget {
                 'Revoke link?',
                 'No one will be able to join using the current invite link until you generate a new one.',
                 'Revoke',
-                () {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Invite link revoked')),
-                  );
+                () async {
+                  try {
+                    await ref
+                        .read(groupRepositoryProvider)
+                        .revokeInviteLink(groupId);
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Invite link revoked')),
+                      );
+                    }
+                  } catch (_) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                            content: Text('Could not revoke invite link')),
+                      );
+                    }
+                  }
                 },
               ),
             ),
@@ -559,10 +777,24 @@ class GroupInviteLinkScreen extends ConsumerWidget {
                 'Reset invite link?',
                 'This creates a brand new invite link. The old link will stop working.',
                 'Reset',
-                () {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Invite link reset')),
-                  );
+                () async {
+                  try {
+                    await ref
+                        .read(groupRepositoryProvider)
+                        .regenerateInviteLink(groupId);
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Invite link reset')),
+                      );
+                    }
+                  } catch (_) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                            content: Text('Could not reset invite link')),
+                      );
+                    }
+                  }
                 },
               ),
             ),
@@ -639,16 +871,48 @@ class _LinkAction extends StatelessWidget {
 // LEAVE GROUP — confirmation + real leaveGroup call
 // ═════════════════════════════════════════════════════════════════════════════
 
-class LeaveGroupScreen extends ConsumerWidget {
+class LeaveGroupScreen extends ConsumerStatefulWidget {
   final String groupId;
 
   const LeaveGroupScreen({super.key, required this.groupId});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<LeaveGroupScreen> createState() => _LeaveGroupScreenState();
+}
+
+class _LeaveGroupScreenState extends ConsumerState<LeaveGroupScreen> {
+  bool _leaving = false;
+
+  Future<void> _leave() async {
+    if (_leaving) return;
+    final uid = ref.read(authRepositoryProvider).currentUser?.uid;
+    if (uid == null) return;
+    setState(() => _leaving = true);
+    try {
+      await ref
+          .read(groupRepositoryProvider)
+          .leaveGroup(groupId: widget.groupId, userUid: uid);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('You left the group')),
+      );
+      context.go('/groups');
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _leaving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not leave group. Please try again.')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     const purplePrimary = Color(0xFF6D28D9);
-    final groupAsync = ref.watch(_groupStreamProvider3(groupId));
+    final groupAsync = ref.watch(_groupStreamProvider3(widget.groupId));
+    final group = groupAsync.valueOrNull;
     final uid = ref.watch(authRepositoryProvider).currentUser?.uid;
+    final isOwner = uid != null && group?.ownerUid == uid;
 
     return Scaffold(
       backgroundColor: context.palette.background,
@@ -684,7 +948,7 @@ class LeaveGroupScreen extends ConsumerWidget {
                       size: 56, color: Color(0xFFDC2626)),
                   const SizedBox(height: 16),
                   Text(
-                    'Leave "${groupAsync.valueOrNull?.name ?? 'this group'}"?',
+                    'Leave "${group?.name ?? 'this group'}"?',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                         color: context.palette.textPrimary,
@@ -693,7 +957,9 @@ class LeaveGroupScreen extends ConsumerWidget {
                   ),
                   const SizedBox(height: 10),
                   Text(
-                    'You will no longer be a member of the group. You will lose access to group posts, discussions and media. You can rejoin later if the group is public.',
+                    isOwner
+                        ? 'You are the owner of this group. If you leave, you will lose access to group posts, discussions and media. You can also delete the group from Group Settings.'
+                        : 'You will no longer be a member of the group. You will lose access to group posts, discussions and media. You can rejoin later if the group is public.',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                         color: context.palette.textSecondary,
@@ -707,19 +973,7 @@ class LeaveGroupScreen extends ConsumerWidget {
             SizedBox(
               width: double.infinity,
               child: ElevatedButton(
-                onPressed: () async {
-                  if (uid != null) {
-                    await ref
-                        .read(groupRepositoryProvider)
-                        .leaveGroup(groupId: groupId, userUid: uid);
-                  }
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('You left the group')),
-                    );
-                    context.go('/groups');
-                  }
-                },
+                onPressed: _leaving ? null : _leave,
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFFDC2626),
                   foregroundColor: Colors.white,
@@ -727,16 +981,23 @@ class LeaveGroupScreen extends ConsumerWidget {
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(14)),
                 ),
-                child: const Text('Leave Group',
-                    style: TextStyle(
-                        fontSize: 15, fontWeight: FontWeight.bold)),
+                child: _leaving
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Text('Leave Group',
+                        style: TextStyle(
+                            fontSize: 15, fontWeight: FontWeight.bold)),
               ),
             ),
             const SizedBox(height: 10),
             SizedBox(
               width: double.infinity,
               child: OutlinedButton(
-                onPressed: () => context.pop(),
+                onPressed: _leaving ? null : () => context.pop(),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: purplePrimary,
                   side: const BorderSide(color: purplePrimary),

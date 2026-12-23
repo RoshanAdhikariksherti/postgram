@@ -82,72 +82,87 @@ class EncryptedData {
   });
 
   /// Convert to bytes for storage
+  /// Convert to length-prefixed bytes for storage
   Uint8List toBytes() {
-    // Simple serialization: ciphertext + nonce + authTag
-    // In production, use a proper serialization format
-    final result = Uint8List(
-      ciphertext.length +
-          nonce.length +
-          (associatedData?.length ?? 0) +
-          authTag.length +
-          4 + // keyVersion (4 bytes)
-          8, // timestamp (8 bytes)
-    );
-
+    final aad = associatedData ?? Uint8List(0);
+    final totalLength = 4 +
+        ciphertext.length +
+        4 +
+        nonce.length +
+        4 +
+        aad.length +
+        4 +
+        authTag.length +
+        4 + // keyVersion
+        8; // timestamp
+    final result = Uint8List(totalLength);
     final buffer = ByteData.sublistView(result);
     int offset = 0;
 
-    // Ciphertext
-    result.setRange(offset, offset + ciphertext.length, ciphertext);
-    offset += ciphertext.length;
-
-    // Nonce
-    result.setRange(offset, offset + nonce.length, nonce);
-    offset += nonce.length;
-
-    // Associated data
-    if (associatedData != null) {
-      result.setRange(offset, offset + associatedData!.length, associatedData!);
-      offset += associatedData!.length;
+    void writeSection(Uint8List data) {
+      buffer.setInt32(offset, data.length);
+      offset += 4;
+      if (data.isNotEmpty) {
+        result.setRange(offset, offset + data.length, data);
+        offset += data.length;
+      }
     }
 
-    // Auth tag
-    result.setRange(offset, offset + authTag.length, authTag);
-    offset += authTag.length;
+    writeSection(ciphertext);
+    writeSection(nonce);
+    writeSection(aad);
+    writeSection(authTag);
 
-    // Key version
     buffer.setInt32(offset, keyVersion);
     offset += 4;
-
-    // Timestamp
     buffer.setInt64(offset, encryptedAt.millisecondsSinceEpoch);
 
     return result;
   }
 
-  /// Create from bytes
+  /// Create from length-prefixed bytes
   static EncryptedData fromBytes(
       Uint8List bytes, EncryptionAlgorithm algorithm) {
+    if (bytes.length < 28) {
+      throw const FormatException('Invalid encrypted payload length.');
+    }
     final buffer = ByteData.sublistView(bytes);
-    int offset = bytes.length - 12; // 4 (keyVersion) + 8 (timestamp)
+    int offset = 0;
 
+    Uint8List readSection() {
+      if (offset + 4 > bytes.length) {
+        throw const FormatException('Truncated encrypted payload.');
+      }
+      final len = buffer.getInt32(offset);
+      offset += 4;
+      if (len < 0 || offset + len > bytes.length) {
+        throw const FormatException('Invalid section length in payload.');
+      }
+      final out = bytes.sublist(offset, offset + len);
+      offset += len;
+      return out;
+    }
+
+    final ciphertext = readSection();
+    final nonce = readSection();
+    final aad = readSection();
+    final authTag = readSection();
+
+    if (offset + 12 > bytes.length) {
+      throw const FormatException('Missing metadata in encrypted payload.');
+    }
     final keyVersion = buffer.getInt32(offset);
     offset += 4;
-
     final timestamp = buffer.getInt64(offset);
-    offset += 8;
 
-    final encryptedAt = DateTime.fromMillisecondsSinceEpoch(timestamp);
-
-    // TODO: Proper deserialization with known lengths
-    // This is a simplified version
     return EncryptedData(
-      ciphertext: bytes.sublist(0, 8),
-      nonce: bytes.sublist(8, 16),
-      authTag: bytes.sublist(16, 32),
+      ciphertext: ciphertext,
+      nonce: nonce,
+      associatedData: aad.isEmpty ? null : aad,
+      authTag: authTag,
       algorithm: algorithm,
       keyVersion: keyVersion,
-      encryptedAt: encryptedAt,
+      encryptedAt: DateTime.fromMillisecondsSinceEpoch(timestamp),
     );
   }
 

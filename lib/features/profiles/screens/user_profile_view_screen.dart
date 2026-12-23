@@ -311,9 +311,23 @@ class _UserProfileViewScreenState extends ConsumerState<UserProfileViewScreen> {
           ],
           Row(
             children: [
-              Expanded(child: _stat('${p?.followersCount ?? 0}', 'Followers')),
+              Expanded(
+                child: _stat(
+                  // Live follower/following from the actual subcollections
+                  // (source of truth), so this screen matches ProfileScreen and
+                  // can never drift from the denormalized fields. postsCount is
+                  // the server-side increment-maintained value.
+                  '${ref.watch(profileFollowersCountProvider(_uid)).valueOrNull ?? (p?.followersCount ?? 0)}',
+                  'Followers',
+                ),
+              ),
               SizedBox(width: 24),
-              Expanded(child: _stat('${p?.followingCount ?? 0}', 'Following')),
+              Expanded(
+                child: _stat(
+                  '${ref.watch(profileFollowingCountProvider(_uid)).valueOrNull ?? (p?.followingCount ?? 0)}',
+                  'Following',
+                ),
+              ),
               SizedBox(width: 24),
               Expanded(child: _stat('${p?.postsCount ?? 0}', 'Posts')),
             ],

@@ -10,6 +10,7 @@ import 'package:postgram/core/effects/staggered_reveal.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 import 'package:postgram/core/widgets/postgram_ui_kit.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
+import 'package:postgram/features/two_factor_auth/repositories/two_factor_auth_repository.dart';
 import 'package:postgram/features/authentication/repositories/google_auth_exception.dart';
 import 'package:postgram/features/authentication/widgets/auth_ui.dart';
 
@@ -28,6 +29,43 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   bool _isGoogleLoading = false;
   bool _rememberMe = true;
   bool _obscurePassword = true;
+
+  @override
+  void initState() {
+    super.initState();
+    // On web a Google (or other) `signInWithRedirect` returns the browser to
+    // the current URL — which is /login — so nothing else consumes the pending
+    // redirect result and the router never re-evaluates its auth redirect. The
+    // user lands back here already authenticated but staring at the login form.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _resumePendingSignIn());
+  }
+
+  /// Consumes a pending web redirect result and, when a session is (or becomes)
+  /// present, moves the user off the login screen.
+  Future<void> _resumePendingSignIn() async {
+    if (!mounted) return;
+    if (kIsWeb) {
+      try {
+        await ref.read(authRepositoryProvider).completeWebRedirectSignIn();
+      } catch (e) {
+        if (kDebugMode) debugPrint('Web redirect resume failed: $e');
+      }
+    }
+    if (!mounted) return;
+    await _redirectIfSignedIn(ref.read(authRepositoryProvider).currentUser);
+  }
+
+  Future<void> _redirectIfSignedIn(User? user) async {
+    if (user == null || !mounted) return;
+    try {
+      final has2fa = await TwoFactorAuthRepository().isTwoFactorEnabled();
+      if (!mounted) return;
+      context.go(has2fa ? '/two-factor-challenge' : '/home');
+    } catch (e) {
+      if (kDebugMode) debugPrint('Post-sign-in 2FA check failed: $e');
+      if (mounted) context.go('/home');
+    }
+  }
 
   @override
   void dispose() {
@@ -52,7 +90,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
     try {
       if (kIsWeb) {
-        await FirebaseAuth.instance.setPersistence(
+        await ref.read(authRepositoryProvider).setPersistence(
           _rememberMe ? Persistence.LOCAL : Persistence.SESSION,
         );
       }
@@ -75,7 +113,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         );
         return;
       }
-      context.go('/home');
+      final has2fa = await TwoFactorAuthRepository().isTwoFactorEnabled();
+      if (!mounted) return;
+      context.go(has2fa ? '/two-factor-challenge' : '/home');
     } catch (e) {
       if (mounted) _showError('Login failed: ${_friendlyAuthError(e)}');
     } finally {
@@ -212,7 +252,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     try {
       final credential = await repo.signInWithGoogle(loginHint: chosenHint);
       if (credential != null && mounted) {
-        context.go('/home');
+        final has2fa = await TwoFactorAuthRepository().isTwoFactorEnabled();
+        if (mounted) {
+          context.go(has2fa ? '/two-factor-challenge' : '/home');
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -284,6 +327,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
+    // Single live auth stream as the source of truth: whenever a session
+    // appears while this screen is visible, leave it. Covers the redirect
+    // return and any signed-in state the form did not itself trigger.
+    ref.listen<User?>(
+      authStateProvider.select((s) => s.valueOrNull),
+      (previous, next) => _redirectIfSignedIn(next),
+    );
     return Scaffold(
       backgroundColor: palette.background,
       body: AuroraBackground(
@@ -297,15 +347,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             ),
             child: Column(
               children: [
-                const StaggeredReveal(child: AuthLogoLockup(size: 21)),
-                const SizedBox(height: DesignTokens.space8),
                 const StaggeredReveal(
-                  index: 1,
-                  child: AuthTitle('Welcome back'),
-                ),
-                const SizedBox(height: DesignTokens.space2),
-                const AuthSubtitle(
-                  'Sign in to pick up where you left off on Postgram.',
+                  child: AuthLogoLockup(size: 21, showTagline: false),
                 ),
                 const SizedBox(height: DesignTokens.space6),
                 AuthCard(
@@ -398,12 +441,15 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                       const SizedBox(
                                         width: DesignTokens.space2,
                                       ),
-                                      Text(
-                                        'Remember me',
-                                        style: TextStyle(
-                                          fontSize: DesignTokens.fontBodySm,
-                                          fontWeight: FontWeight.w500,
-                                          color: palette.textPrimary,
+                                      Flexible(
+                                        child: Text(
+                                          'Remember me',
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: DesignTokens.fontBodySm,
+                                            fontWeight: FontWeight.w500,
+                                            color: palette.textPrimary,
+                                          ),
                                         ),
                                       ),
                                     ],
@@ -446,6 +492,16 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                             onPressed: _isGoogleLoading
                                 ? null
                                 : _handleGoogleLogin,
+                          ),
+                          const SizedBox(height: DesignTokens.space3),
+                          AuthSocialButton(
+                            label: 'Continue with Phone Number',
+                            icon: Icon(
+                              Icons.phone_rounded,
+                              size: 20,
+                              color: palette.textPrimary,
+                            ),
+                            onPressed: () => context.push('/phone-auth'),
                           ),
                         ],
                       ),

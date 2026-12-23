@@ -320,7 +320,9 @@ class _HelpChip extends StatelessWidget {
 /// ---------------------------------------------------------------------------
 
 class SupportChatScreen extends ConsumerStatefulWidget {
-  const SupportChatScreen({super.key});
+  const SupportChatScreen({super.key, this.initialTicketId});
+
+  final String? initialTicketId;
 
   @override
   ConsumerState<SupportChatScreen> createState() => _SupportChatScreenState();
@@ -340,6 +342,16 @@ class _SupportChatScreenState extends ConsumerState<SupportChatScreen> {
     'How do I report a user?',
     'I want to delete my account',
   ];
+
+  @override
+  void initState() {
+    super.initState();
+    final initialTicketId = widget.initialTicketId;
+    if (initialTicketId != null && initialTicketId.isNotEmpty) {
+      _ticketId = initialTicketId;
+      _started = true;
+    }
+  }
 
   @override
   void dispose() {
@@ -823,8 +835,16 @@ class SupportRequestsScreen extends ConsumerWidget {
               for (final ticket in list)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
-                  child: PkCard(
-                    child: Column(
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) =>
+                            SupportChatScreen(initialTicketId: ticket.id),
+                      ),
+                    ),
+                    child: PkCard(
+                      child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
@@ -857,13 +877,27 @@ class SupportRequestsScreen extends ConsumerWidget {
                               color: context.palette.textSecondary, fontSize: 12, height: 1.45),
                         ),
                         const SizedBox(height: 8),
-                        Text(
-                          '${ticket.replies.length} repl(y/ies) • '
-                          '${ticket.createdAt.year}-${ticket.createdAt.month.toString().padLeft(2, '0')}-${ticket.createdAt.day.toString().padLeft(2, '0')}',
-                          style: TextStyle(color: context.palette.textMuted, fontSize: 11),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              '${ticket.replies.length} repl(y/ies) • '
+                              '${ticket.createdAt.year}-${ticket.createdAt.month.toString().padLeft(2, '0')}-${ticket.createdAt.day.toString().padLeft(2, '0')}',
+                              style: TextStyle(color: context.palette.textMuted, fontSize: 11),
+                            ),
+                            Text(
+                              'Open chat →',
+                              style: TextStyle(
+                                color: Pk.violet,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
+                  ),
                   ),
                 ),
             ],
@@ -934,8 +968,15 @@ class AboutScreen extends StatelessWidget {
         ),
       ),
       const SectionLabel('Open Source'),
-      PkCard(
-        child: Column(
+      InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () => showLicensePage(
+          context: context,
+          applicationName: 'Postgram',
+          applicationVersion: '1.0.0 (1)',
+        ),
+        child: PkCard(
+          child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
@@ -952,10 +993,11 @@ class AboutScreen extends StatelessWidget {
             ),
             const SizedBox(height: 10),
             Text(
-              'Privacy Policy · Terms of Service · Cookies',
-              style: TextStyle(color: context.palette.textMuted, fontSize: 11.5),
+              'Tap to view open-source licenses',
+              style: TextStyle(color: Pk.violet, fontSize: 11.5, fontWeight: FontWeight.w600),
             ),
           ],
+        ),
         ),
       ),
       const SizedBox(height: 18),

@@ -25,6 +25,8 @@ class _LiveSummaryScreenState extends ConsumerState<LiveSummaryScreen> {
 
   LiveStreamModel? _stream;
   int? _commentCount;
+  int? _newFollowers;
+  int? _giftPoints;
   bool _loading = true;
   String? _error;
 
@@ -57,10 +59,16 @@ class _LiveSummaryScreenState extends ConsumerState<LiveSummaryScreen> {
       final comments = stream == null
           ? null
           : await repository.countChatMessages(stream.id);
+      final followers = stream == null
+          ? null
+          : await repository.countNewFollowers(stream.id);
+      final giftPoints = stream == null ? null : await repository.sumGiftPoints(stream.id);
       if (!mounted) return;
       setState(() {
         _stream = stream;
         _commentCount = comments;
+        _newFollowers = followers;
+        _giftPoints = giftPoints;
         _loading = false;
       });
     } catch (error) {
@@ -155,9 +163,21 @@ class _LiveSummaryScreenState extends ConsumerState<LiveSummaryScreen> {
           ),
           const SizedBox(width: 10),
           Expanded(
-            child: _metric('New followers', 'Not tracked',
+            child: _metric('New followers', _newFollowers?.toString() ?? '—',
                 Icons.person_add_alt_1_rounded,
                 compact: true),
+          ),
+        ]),
+        const SizedBox(height: 10),
+        Row(children: [
+          Expanded(
+            child: _metric('Gift points', _giftPoints?.toString() ?? '—',
+                Icons.redeem_rounded),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: _metric('Peak viewers', '${stream.peakViewers}',
+                Icons.bar_chart_rounded),
           ),
         ]),
         const SizedBox(height: 16),
@@ -173,7 +193,8 @@ class _LiveSummaryScreenState extends ConsumerState<LiveSummaryScreen> {
             ),
             const _VerticalDivider(),
             Expanded(
-              child: _stat('Peak viewers', 'Not tracked', Icons.bar_chart_rounded),
+              child: _stat('Peak viewers', '${stream.peakViewers}',
+                  Icons.bar_chart_rounded),
             ),
           ]),
         ),
@@ -181,9 +202,11 @@ class _LiveSummaryScreenState extends ConsumerState<LiveSummaryScreen> {
         _panel(
           title: 'Replay',
           icon: Icons.video_library_outlined,
-          child: const Text(
-            'This broadcast was not recorded. Replay download is unavailable.',
-            style: TextStyle(color: _muted, fontSize: 13, height: 1.4),
+          child: Text(
+            stream.saveReplay
+                ? 'Replay was enabled for this broadcast. It will appear in your past lives once processed.'
+                : 'Replay was disabled for this broadcast, so no recording was saved.',
+            style: const TextStyle(color: _muted, fontSize: 13, height: 1.4),
           ),
         ),
         const SizedBox(height: 22),

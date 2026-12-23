@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:postgram/core/design_system/components/postgram_nav_bar.dart';
 import 'package:postgram/features/search/providers/search_provider.dart';
 import 'package:postgram/features/search/models/search_models.dart';
 import 'package:postgram/shared/models/post_model.dart';
@@ -124,16 +123,19 @@ class _SearchResultsMediaScreenState
               ),
             ),
             actions: [
-              Container(
-                margin: const EdgeInsets.only(right: 12, top: 10, bottom: 10),
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(color: const Color(0xFFE0DAF0)),
-                  color: context.palette.surface,
+              GestureDetector(
+                onTap: () => context.go('/search'),
+                child: Container(
+                  margin: const EdgeInsets.only(right: 12, top: 10, bottom: 10),
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(color: const Color(0xFFE0DAF0)),
+                    color: context.palette.surface,
+                  ),
+                  child: const Icon(Icons.tune, color: primaryViolet, size: 18),
                 ),
-                child: const Icon(Icons.tune, color: primaryViolet, size: 18),
               ),
             ],
             bottom: PreferredSize(
@@ -143,7 +145,17 @@ class _SearchResultsMediaScreenState
                   final isSelected = index == _selectedTab;
                   return Expanded(
                     child: GestureDetector(
-                      onTap: () => setState(() => _selectedTab = index),
+                      onTap: () {
+                        if (index == 2) {
+                          context.push('/search-results-posts', extra: widget.query);
+                        } else if (index == 3) {
+                          context.push('/search-hashtags-dark', extra: widget.query);
+                        } else if (index == 0 || index == 1) {
+                          context.go('/search');
+                        } else {
+                          setState(() => _selectedTab = index);
+                        }
+                      },
                       child: Container(
                         height: 44,
                         decoration: BoxDecoration(
@@ -350,7 +362,6 @@ class _SearchResultsMediaScreenState
           const SliverToBoxAdapter(child: SizedBox(height: 20)),
         ],
       ),
-      bottomNavigationBar: const PostgramNavHost(activeIndex: 0),
     );
   }
 }

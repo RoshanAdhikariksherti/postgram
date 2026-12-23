@@ -37,6 +37,19 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
     final status = await permission.request();
     if (!mounted) return;
     setState(() => _granted[permission] = status.isGranted);
+    if (status.isPermanentlyDenied) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+              'Permission is disabled in system settings. Opening settings...'),
+          action: SnackBarAction(
+            label: 'Settings',
+            onPressed: openAppSettings,
+          ),
+        ),
+      );
+      await openAppSettings();
+    }
   }
 
   @override
@@ -169,6 +182,8 @@ class _PermissionCard extends StatelessWidget {
               children: [
                 Text(
                   title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 15.5,
                     fontWeight: FontWeight.w700,
@@ -184,57 +199,67 @@ class _PermissionCard extends StatelessWidget {
                     color: context.palette.textSecondary,
                   ),
                 ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          SizedBox(
-            height: 32,
-            child: granted
-                ? Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFEAF7EF),
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.check_rounded,
-                          size: 15,
-                          color: context.palette.positive,
+                const SizedBox(height: 10),
+                // Action moves under the description so the row never has to
+                // fit a long title, a long description and a 48px button side
+                // by side on narrow screens or at large text scale.
+                granted
+                    ? Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
                         ),
-                        SizedBox(width: 4),
-                        Text(
-                          'Allowed',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: context.palette.positive,
+                        decoration: BoxDecoration(
+                          color: context.palette.positiveSoft,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.check_rounded,
+                              size: 15,
+                              color: context.palette.positive,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              'Allowed',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: context.palette.positive,
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    : ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 40),
+                        child: ElevatedButton(
+                          onPressed: onAllow,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: context.palette.brand,
+                            foregroundColor: context.palette.onBrand,
+                            elevation: 0,
+                            minimumSize: const Size(88, 40),
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                          ),
+                          child: Text(
+                            actionLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
-                      ],
-                    ),
-                  )
-                : ElevatedButton(
-                    onPressed: onAllow,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: context.palette.brand,
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(20),
                       ),
-                    ),
-                    child: Text(
-                      actionLabel,
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
+              ],
+            ),
           ),
         ],
       ),

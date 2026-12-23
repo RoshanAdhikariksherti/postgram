@@ -6,8 +6,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:postgram/core/config/app_constants.dart';
 import 'package:postgram/features/calls/models/call_model.dart';
 import 'package:postgram/features/calls/repositories/call_settings_repository.dart';
+import 'package:postgram/features/notifications/repositories/notification_repository.dart';
 import 'package:postgram/features/call_history/models/call_history_model.dart'
     as legacy;
+import 'package:postgram/shared/models/notification_model.dart';
 
 final callRepositoryProvider = Provider<CallRepository>((ref) {
   return CallRepository(FirebaseFirestore.instance, FirebaseAuth.instance);
@@ -395,6 +397,48 @@ class CallRepository {
       'status': CallStatus.missed.name,
       'endedAt': Timestamp.fromDate(DateTime.now()),
     });
+    await _notifyMissedCall(callId);
+  }
+
+  /// Creates an in-app notification for the callee when a call goes unanswered.
+  Future<void> _notifyMissedCall(String callId) async {
+    try {
+      final doc = await _calls.doc(callId).get();
+      if (!doc.exists) return;
+      final data = doc.data()!;
+      final callerUid = (data['callerUid'] as String?) ?? '';
+      final calleeUid = (data['calleeUid'] as String?) ?? '';
+      if (callerUid.isEmpty || calleeUid.isEmpty || callerUid == calleeUid) {
+        return;
+      }
+      final callerDoc = await _firestore
+          .collection(AppConstants.usersCollection)
+          .doc(callerUid)
+          .get();
+      final callerData = callerDoc.data() ?? <String, dynamic>{};
+      await NotificationRepository(_firestore).createNotification(
+        NotificationModel(
+          id: '',
+          targetUid: calleeUid,
+          actorUid: callerUid,
+          actorUsername: (callerData['username'] as String?) ?? '',
+          actorDisplayName:
+              (data['callerName'] as String?) ??
+              (callerData['displayName'] as String?) ??
+              'Someone',
+          actorPhotoUrl:
+              (data['callerPhoto'] as String?) ??
+              callerData['photoUrl'] as String?,
+          type: NotificationType.call,
+          postId: callId,
+          targetPath: '/calls/history',
+          previewText: 'missed your call',
+          createdAt: DateTime.now(),
+        ),
+      );
+    } catch (_) {
+      // Notification is best-effort; the missed-call record is already saved.
+    }
   }
 
   Future<void> markDeclined(String callId) async {

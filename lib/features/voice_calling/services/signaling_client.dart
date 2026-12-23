@@ -28,6 +28,9 @@ class SignalingClient {
       onCallBusy;
   void Function(String, String)? onCallFailed;
   void Function()? onDisconnected;
+  /// Fires on every successful (re)connect. Screens with an established
+  /// P2P call use it to resume signaling without tearing media down.
+  void Function()? onReconnected;
   void Function(String, Map<String, dynamic>)? onOfferReceived,
       onAnswerReceived,
       onIceCandidateReceived;
@@ -85,17 +88,28 @@ class SignalingClient {
         _connect(resolved).whenComplete(() => _connecting = null);
   }
 
-  /// Resolves a dev endpoint for the current platform.
+  /// Validates and resolves a signaling server URL for the current platform.
   ///
-  /// localhost inside an Android emulator is the emulator itself, so loopback
-  /// dev servers are reached through the host alias 10.0.2.2. Physical
-  /// devices must point SIGNALING_URL at the machine running the server.
+  /// Returns an empty string when [raw] is missing, malformed, uses an
+  /// unsupported scheme, or embeds URL credentials (`user:pass@host`).
+  ///
+  /// `localhost` inside an Android emulator refers to the emulator itself, so
+  /// loopback dev servers are rewritten to `10.0.2.2`. Physical devices must
+  /// point `SIGNALING_URL` at the reachable server host.
   static String resolveServerUrl(String raw) {
     final url = raw.trim();
-    if (url.isEmpty || kIsWeb) return url;
-    if (defaultTargetPlatform != TargetPlatform.android) return url;
+    if (url.isEmpty) return '';
     final uri = Uri.tryParse(url);
-    if (uri == null) return url;
+    if (uri == null ||
+        !uri.hasScheme ||
+        !const {'http', 'https', 'ws', 'wss'}.contains(uri.scheme) ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
+      return '';
+    }
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      return url;
+    }
     if (uri.host != 'localhost' && uri.host != '127.0.0.1') return url;
     return uri.replace(host: '10.0.2.2').toString();
   }
@@ -121,9 +135,10 @@ class SignalingClient {
       // Bounded reconnects: socket.io's default retried forever every few
       // seconds, which is where the "Connection refused" log storm came from
       // when no signaling server is deployed. Call screens call connect()
-      // again whenever a call actually starts.
+      // again whenever a call actually starts. Enough attempts to ride out
+      // a brief network blip without killing an ongoing P2P call.
       'reconnection': true,
-      'reconnectionAttempts': 3,
+      'reconnectionAttempts': 8,
       'reconnectionDelay': 1000,
       'reconnectionDelayMax': 8000,
       'auth': {'token': token}
@@ -216,6 +231,7 @@ class SignalingClient {
     final completer = Completer<void>();
     s.onConnect((_) {
       if (!completer.isCompleted) completer.complete();
+      onReconnected?.call();
     });
     s.onDisconnect((_) => onDisconnected?.call());
     s.onConnectError((error) {
@@ -446,6 +462,9 @@ class SignalingClient {
       });
 
   void endCall(String id) => socket?.emit('call:end', {'callId': id});
+  /// Clears per-call screen handlers. `onIncomingCall` belongs to the app-level
+  /// [IncomingCallService] and must survive call screens closing, otherwise no
+  /// further calls can be received after finishing one call.
   void clearCallHandlers() {
     onCallRinging = null;
     onCallAccepted = null;
@@ -455,6 +474,7 @@ class SignalingClient {
     onCallBusy = null;
     onCallFailed = null;
     onDisconnected = null;
+    onReconnected = null;
     onOfferReceived = null;
     onAnswerReceived = null;
     onIceCandidateReceived = null;

@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
-import 'package:postgram/core/config/app_constants.dart';
+import 'package:postgram/features/voice_calling/services/turn_credentials_service.dart';
 
 class WebRTCService {
   RTCPeerConnection? peerConnection;
@@ -60,13 +60,10 @@ class WebRTCService {
       },
       'video': isVideo
           ? {
-              'mandatory': {
-                'minWidth': '$width',
-                'minHeight': '$height',
-                'minFrameRate': '$frameRate',
-              },
               'facingMode': _cameraSelection == 'back' ? 'environment' : 'user',
-              'optional': [],
+              'width': {'ideal': width},
+              'height': {'ideal': height},
+              'frameRate': {'ideal': frameRate},
             }
           : false,
     };
@@ -84,8 +81,10 @@ class WebRTCService {
   }
 
   Future<void> initPeerConnection() async {
+    final iceServers = await TurnCredentialsService.instance.resolveIceServers();
+    if (_disposed) return;
     final Map<String, dynamic> configuration = {
-      'iceServers': AppConstants.defaultIceServers,
+      'iceServers': iceServers,
       'sdpSemantics': 'unified-plan',
     };
 
@@ -93,6 +92,16 @@ class WebRTCService {
 
     peerConnection!.onConnectionState =
         (state) => onConnectionStateChange?.call(state);
+    peerConnection!.onIceConnectionState = (iceState) {
+      if (iceState == RTCIceConnectionState.RTCIceConnectionStateConnected ||
+          iceState == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
+        onConnectionStateChange
+            ?.call(RTCPeerConnectionState.RTCPeerConnectionStateConnected);
+      } else if (iceState == RTCIceConnectionState.RTCIceConnectionStateFailed) {
+        onConnectionStateChange
+            ?.call(RTCPeerConnectionState.RTCPeerConnectionStateFailed);
+      }
+    };
     peerConnection!.onIceCandidate = (candidate) {
       if (onIceCandidate != null) {
         onIceCandidate!(candidate);
@@ -129,14 +138,26 @@ class WebRTCService {
     }
   }
 
-  Future<RTCSessionDescription> createOffer() async {
+  Future<RTCSessionDescription> createOffer({bool iceRestart = false}) async {
     if (peerConnection == null) await initPeerConnection();
     final offer = await peerConnection!.createOffer({
       'offerToReceiveAudio': 1,
       'offerToReceiveVideo': 1,
+      if (iceRestart) 'iceRestart': true,
     });
     await peerConnection!.setLocalDescription(offer);
     return offer;
+  }
+
+  /// Triggers ICE gathering restart on an existing peer connection. Pair with
+  /// a renegotiated offer from the offerer side to recover a broken
+  /// connection without tearing the call down.
+  Future<void> restartIce() async {
+    try {
+      await peerConnection?.restartIce();
+    } catch (e) {
+      debugPrint('ICE restart failed: $e');
+    }
   }
 
   Future<RTCSessionDescription> createAnswer() async {
@@ -217,13 +238,10 @@ class WebRTCService {
       final camStream = await navigator.mediaDevices.getUserMedia({
         'audio': false,
         'video': {
-          'mandatory': {
-            'minWidth': '$width',
-            'minHeight': '$height',
-            'minFrameRate': '$frameRate',
-          },
           'facingMode': _cameraSelection == 'back' ? 'environment' : 'user',
-          'optional': [],
+          'width': {'ideal': width},
+          'height': {'ideal': height},
+          'frameRate': {'ideal': frameRate},
         },
       });
       final videoTracks = camStream.getVideoTracks();

@@ -31,6 +31,7 @@ class _CreatePollScreenState extends ConsumerState<CreatePollScreen> {
     TextEditingController(),
     TextEditingController(),
   ];
+  final List<String?> _emojis = [null, null];
   Duration _duration = const Duration(days: 1);
   PollVisibility _visibility = PollVisibility.public;
   bool _publishing = false;
@@ -46,14 +47,74 @@ class _CreatePollScreenState extends ConsumerState<CreatePollScreen> {
 
   void _addOption() {
     if (_options.length >= _maxOptions) return;
-    setState(() => _options.add(TextEditingController()));
+    setState(() {
+      _options.add(TextEditingController());
+      _emojis.add(null);
+    });
   }
 
   void _removeOption(int index) {
     if (_options.length <= _minOptions) return;
     final removed = _options.removeAt(index);
+    _emojis.removeAt(index);
     setState(() {});
     WidgetsBinding.instance.addPostFrameCallback((_) => removed.dispose());
+  }
+
+  Future<void> _pickEmoji(int index) async {
+    const quickEmojis = ['🔥', '❤️', '👍', '🎉', '😂', '😮', '🤔', '💯', '✅', '⭐', '🚀', '🎵'];
+    final chosen = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Text('Pick option emoji',
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                  const Spacer(),
+                  if (_emojis[index] != null)
+                    TextButton(
+                      onPressed: () => Navigator.of(ctx).pop(''),
+                      child: const Text('Clear'),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  for (final emoji in quickEmojis)
+                    InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () => Navigator.of(ctx).pop(emoji),
+                      child: Container(
+                        width: 44,
+                        height: 44,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: context.palette.surface,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: context.palette.border),
+                        ),
+                        child: Text(emoji, style: const TextStyle(fontSize: 22)),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (chosen == null || !mounted) return;
+    setState(() => _emojis[index] = chosen.isEmpty ? null : chosen);
   }
 
   void _feedback(String message) {
@@ -63,10 +124,12 @@ class _CreatePollScreenState extends ConsumerState<CreatePollScreen> {
 
   Future<void> _publish() async {
     final question = _question.text.trim();
-    final answers = [
-      for (final controller in _options)
-        if (controller.text.trim().isNotEmpty) controller.text.trim(),
+    final optionEntries = <(String text, String? emoji)>[
+      for (var i = 0; i < _options.length; i++)
+        if (_options[i].text.trim().isNotEmpty)
+          (_options[i].text.trim(), _emojis[i]),
     ];
+    final answers = [for (final e in optionEntries) e.$1];
     if (question.isEmpty) {
       _feedback('Enter a question.');
       return;
@@ -92,8 +155,12 @@ class _CreatePollScreenState extends ConsumerState<CreatePollScreen> {
       final result = await ref.read(pollRepositoryProvider).createPollPost(
             question: question,
             options: [
-              for (var i = 0; i < answers.length; i++)
-                PollOption(id: 'option_$i', text: answers[i]),
+              for (var i = 0; i < optionEntries.length; i++)
+                PollOption(
+                  id: 'option_$i',
+                  text: optionEntries[i].$1,
+                  emoji: optionEntries[i].$2,
+                ),
             ],
             username: emailName,
             displayName: name?.isNotEmpty == true ? name! : emailName,
@@ -154,6 +221,25 @@ class _CreatePollScreenState extends ConsumerState<CreatePollScreen> {
                     padding: const EdgeInsets.only(bottom: 10),
                     child: Row(
                       children: [
+                        InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () => _pickEmoji(i),
+                          child: Container(
+                            width: 44,
+                            height: 48,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: p.surface,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: p.border),
+                            ),
+                            child: _emojis[i] != null
+                                ? Text(_emojis[i]!, style: const TextStyle(fontSize: 20))
+                                : Icon(Icons.add_reaction_outlined,
+                                    size: 20, color: p.textMuted),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
                         Expanded(
                           child: _PollField(
                             controller: _options[i],

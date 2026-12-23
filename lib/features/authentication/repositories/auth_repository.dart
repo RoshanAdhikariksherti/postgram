@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -58,6 +59,20 @@ class SavedGoogleAccount {
 
 class AuthRepository {
   static const _kSavedGoogleAccounts = 'postgram_saved_google_accounts';
+
+  /// Firebase Web OAuth client ID (same Google Cloud project). Required on
+  /// Android/Windows so Google mints an ID token whose audience Firebase
+  /// accepts; without it the account picker succeeds but Firebase rejects the
+  /// (null) idToken and the user stays on the login screen.
+  static const _googleServerClientId = String.fromEnvironment(
+    'GOOGLE_SERVER_CLIENT_ID',
+  );
+
+  /// iOS/macOS OAuth client ID (needed by google_sign_in on Apple platforms).
+  static const _googleIosClientId = String.fromEnvironment(
+    'GOOGLE_IOS_CLIENT_ID',
+  );
+
   final FirebaseAuth? _authInstance;
   final Future<void> Function()? _beforeSessionEnd;
   Future<void>? _googleSignInInitialization;
@@ -74,16 +89,35 @@ class AuthRepository {
   GoogleSignIn get _googleSignIn => GoogleSignIn.instance;
 
   Future<void> _initializeGoogleSignIn() {
-    return _googleSignInInitialization ??= _googleSignIn.initialize();
+    return _googleSignInInitialization ??= () async {
+      if (_googleServerClientId.isEmpty) {
+        // Without a server (web) client ID google_sign_in v7 does not mint an
+        // idToken on Android: Firebase then rejects the credential and sign-in
+        // always falls back to the login screen after choosing an account.
+        debugPrint(
+          'Google Sign-In: GOOGLE_SERVER_CLIENT_ID is not set — '
+          'build with --dart-define=GOOGLE_SERVER_CLIENT_ID=<Firebase web '
+          'client id> or Google sign-in cannot produce a Firebase idToken.',
+        );
+      }
+      await _googleSignIn.initialize(
+        serverClientId: _googleServerClientId.isEmpty
+            ? null
+            : _googleServerClientId,
+        clientId: _googleIosClientId.isEmpty ? null : _googleIosClientId,
+      );
+    }();
   }
 
-  Stream<User?> get authStateChanges =>
-      _auth.authStateChanges().asyncMap((user) async {
-        // Register an app-install session after a cold start where Firebase
-        // restores a persisted login without going through a sign-in method.
-        if (user != null) await _recordSignIn(user);
-        return user;
-      });
+  Stream<User?> get authStateChanges => _auth.authStateChanges().map((user) {
+    // Register an app-install session after a cold start where Firebase
+    // restores a persisted login without going through a sign-in method.
+    // This runs in the background: the session record is optional and must
+    // not delay emitting the user, otherwise every screen that watches the
+    // auth state (the home shell, splash) stalls until it is written.
+    if (user != null) unawaited(_recordSignIn(user));
+    return user;
+  });
 
   User? get currentUser => _auth.currentUser;
 
@@ -207,8 +241,20 @@ class AuthRepository {
             } catch (_) {}
             final googleUser = await _googleSignIn.authenticate();
             final googleAuth = googleUser.authentication;
+            final idToken = googleAuth.idToken;
+            if (idToken == null || idToken.isEmpty) {
+              // v7 never returns an idToken without a serverClientId: fail
+              // with an actionable message instead of sending Firebase an
+              // empty credential that lands as a vague rejection.
+              throw const GoogleAuthException(
+                'google-missing-id-token',
+                'Google sign-in completed but no ID token was returned. '
+                    'Build with GOOGLE_SERVER_CLIENT_ID set to the Firebase '
+                    'Web OAuth client ID (same Google Cloud project).',
+              );
+            }
             userCredential = await _auth.signInWithCredential(
-              GoogleAuthProvider.credential(idToken: googleAuth.idToken),
+              GoogleAuthProvider.credential(idToken: idToken),
             );
           case TargetPlatform.windows:
             final tokens = await signInWithGoogleOnWindows();
@@ -230,9 +276,13 @@ class AuthRepository {
 
       final user = userCredential.user;
       if (user != null) {
-        await _saveGoogleAccount(user);
+        // The user is already authenticated at this point. Only the profile
+        // must exist before navigating home; the saved-account list and the
+        // sign-in session record are optional and are written in the
+        // background so sign-in does not stall on extra round-trips.
+        unawaited(_saveGoogleAccount(user));
         await _ensureUserProfile(user);
-        await _recordSignIn(user);
+        unawaited(_recordSignIn(user));
       }
       return userCredential;
     } on FirebaseAuthException catch (e) {
@@ -261,16 +311,29 @@ class AuthRepository {
     final user = credential.user;
     if (user != null) {
       await _ensureUserProfile(user);
-      await _recordSignIn(user);
+      unawaited(_recordSignIn(user));
     }
     return credential;
   }
+
+  /// Identity values that older / other flows (guest upgrade, early builds)
+  /// may have left on a profile. A Google sign-in heals exactly these
+  /// placeholders with the real Google account data; anything the user has
+  /// personalised themselves is never overwritten.
+  static const Set<String> _placeholderDisplayNames = {
+    '',
+    'Guest',
+    'Postgram User',
+  };
 
   Future<void> _ensureUserProfile(User user) async {
     try {
       final profileRepo = ProfileRepository(FirebaseFirestore.instance);
       final existingProfile = await profileRepo.getUserProfile(user.uid);
-      if (existingProfile != null) return;
+      if (existingProfile != null) {
+        await _healPlaceholderProfile(user, existingProfile, profileRepo);
+        return;
+      }
 
       final emailPrefix = (user.email != null && user.email!.contains('@'))
           ? user.email!
@@ -306,6 +369,41 @@ class AuthRepository {
       );
     } catch (e) {
       debugPrint('Error provisioning profile for Google user: $e');
+    }
+  }
+
+  /// Backfills the real Google identity (name / email / photo) onto an
+  /// existing profile that still carries placeholder values, so a user who
+  /// signed up through an older or different flow does not keep seeing dummy
+  /// data on their profile after signing in with Google.
+  Future<void> _healPlaceholderProfile(
+    User user,
+    UserProfile existingProfile,
+    ProfileRepository profileRepo,
+  ) async {
+    try {
+      final googleName = user.displayName?.trim() ?? '';
+      final googlePhoto = user.photoURL?.trim() ?? '';
+      final googleEmail = user.email?.trim() ?? '';
+
+      final patch = <String, Object?>{};
+      if (_placeholderDisplayNames.contains(
+            existingProfile.displayName.trim(),
+          ) &&
+          googleName.isNotEmpty) {
+        patch['displayName'] = googleName;
+      }
+      if ((existingProfile.photoUrl ?? '').trim().isEmpty &&
+          googlePhoto.isNotEmpty) {
+        patch['photoUrl'] = googlePhoto;
+      }
+      if (existingProfile.email.trim().isEmpty && googleEmail.isNotEmpty) {
+        patch['email'] = googleEmail;
+      }
+      if (patch.isEmpty) return;
+      await profileRepo.updateProfileFields(user.uid, patch);
+    } catch (e) {
+      debugPrint('Error healing placeholder profile for Google user: $e');
     }
   }
 
@@ -353,6 +451,47 @@ class AuthRepository {
       await _recordSignIn(userCredential.user!);
     }
     return userCredential;
+  }
+
+  /// Sign in with an already-built credential (for example a phone
+  /// [PhoneAuthCredential]). Kept on the repository so screens never touch
+  /// [FirebaseAuth] directly.
+  Future<UserCredential> signInWithCredential(AuthCredential credential) {
+    return _auth.signInWithCredential(credential);
+  }
+
+  /// Phone verification that preserves the resend token and auto-retrieval
+  /// timeout, for the dedicated SMS verification screens.
+  Future<void> verifyPhoneNumberWithResend({
+    required String phoneNumber,
+    int? forceResendingToken,
+    required void Function(String verificationId, int? resendToken) onCodeSent,
+    required void Function(FirebaseAuthException e) onVerificationFailed,
+    required void Function(PhoneAuthCredential credential)
+    onVerificationCompleted,
+    required void Function(String verificationId) onAutoRetrievalTimeout,
+  }) async {
+    await _auth.verifyPhoneNumber(
+      phoneNumber: phoneNumber,
+      forceResendingToken: forceResendingToken,
+      verificationCompleted: onVerificationCompleted,
+      verificationFailed: onVerificationFailed,
+      codeSent: onCodeSent,
+      codeAutoRetrievalTimeout: onAutoRetrievalTimeout,
+    );
+  }
+
+  /// Finalize a password reset using the `oobCode` from the reset link.
+  Future<void> confirmPasswordReset({
+    required String code,
+    required String newPassword,
+  }) {
+    return _auth.confirmPasswordReset(code: code, newPassword: newPassword);
+  }
+
+  /// Set the web auth persistence strategy (LOCAL vs SESSION).
+  Future<void> setPersistence(Persistence persistence) {
+    return _auth.setPersistence(persistence);
   }
 
   // 6. Account Recovery / Password Reset
@@ -488,19 +627,6 @@ class AuthRepository {
     } catch (_) {
       // Sign-out should work even when the activity record cannot be updated.
       debugPrint('Could not mark this app session record ended');
-    }
-    try {
-      final repository = SessionsRepository(
-        firestore: FirebaseFirestore.instance,
-        auth: _auth,
-      );
-      final currentSession = await repository.getCurrentSession();
-      if (currentSession != null) {
-        await repository.revokeSession(currentSession.id);
-      }
-    } catch (_) {
-      // Activity records are best effort; they must not prevent sign-out.
-      debugPrint('Session record could not be marked ended');
     }
     try {
       await _beforeSessionEnd?.call();

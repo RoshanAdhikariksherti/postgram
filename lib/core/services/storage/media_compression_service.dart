@@ -15,6 +15,16 @@ class MediaSizeLimits {
   static const int chatMaxImageBytes = 5 * 1024 * 1024; // 5 MB
   static const int chatMaxDocumentBytes = 20 * 1024 * 1024; // 20 MB
   static const int chatMaxVideoBytes = 80 * 1024 * 1024; // 80 MB
+  static const int chatMaxAudioBytes = 25 * 1024 * 1024; // 25 MB
+
+  // Project-wide caps for non-chat uploads. Every upload path enforces one of
+  // these AFTER compression, so oversized media never reaches cloud storage.
+  static const int avatarMaxImageBytes = 8 * 1024 * 1024; // 8 MB
+  static const int postMaxImageBytes = 10 * 1024 * 1024; // 10 MB
+  static const int postMaxVideoBytes = 200 * 1024 * 1024; // 200 MB
+  static const int storyMaxVideoBytes = 100 * 1024 * 1024; // 100 MB
+  static const int reelMaxVideoBytes = 200 * 1024 * 1024; // 200 MB
+  static const int libraryMaxAudioBytes = 50 * 1024 * 1024; // 50 MB
 
   static String formatBytes(int bytes) {
     if (bytes < 1024) return '$bytes B';
@@ -38,11 +48,72 @@ class MediaSizeLimitException implements Exception {
   });
 
   String get message =>
-      '$mediaLabel exceeds the ${MediaSizeLimits.formatBytes(maxBytes)} limit '
-      '(${MediaSizeLimits.formatBytes(actualBytes)} after compression).';
+      'Please choose a $mediaLabel of ${MediaSizeLimits.formatBytes(maxBytes)} '
+      'or less (selected ${MediaSizeLimits.formatBytes(actualBytes)}).';
 
   @override
   String toString() => message;
+}
+
+/// Pick-time guard so oversized files are rejected with a friendly message
+/// BEFORE any compression or upload attempt.
+class MediaSizeGuard {
+  MediaSizeGuard._();
+
+  /// Returns null when [actualBytes] is within [maxBytes]; otherwise returns a
+  /// ready-to-show message like "Please choose an Image of 8.0 MB or less
+  /// (selected 9.0 MB)."
+  static String? check(
+    int? actualBytes, {
+    required int maxBytes,
+    required String mediaLabel,
+  }) {
+    if (actualBytes == null || actualBytes <= 0 || actualBytes <= maxBytes) {
+      return null;
+    }
+    return 'Please choose a $mediaLabel of '
+        '${MediaSizeLimits.formatBytes(maxBytes)} or less '
+        '(selected ${MediaSizeLimits.formatBytes(actualBytes)}).';
+  }
+
+  /// File-based variant accepting `dart:io` [File] or `XFile` (via `.path`).
+  static String? checkFile(
+    Object? file, {
+    required int maxBytes,
+    required String mediaLabel,
+  }) {
+    if (file == null) return null;
+    if (file is File) {
+      try {
+        return check(
+          file.lengthSync(),
+          maxBytes: maxBytes,
+          mediaLabel: mediaLabel,
+        );
+      } catch (_) {
+        return null;
+      }
+    }
+    try {
+      final length = (file as dynamic).lengthSync() as int;
+      return check(length, maxBytes: maxBytes, mediaLabel: mediaLabel);
+    } catch (_) {
+      try {
+        final path = (file as dynamic).path as String?;
+        if (path != null && path.isNotEmpty) {
+          final ioFile = File(path);
+          if (ioFile.existsSync()) {
+            return check(
+              ioFile.lengthSync(),
+              maxBytes: maxBytes,
+              mediaLabel: mediaLabel,
+            );
+          }
+        }
+      } catch (_) {}
+      return null;
+    }
+  }
 }
 
 /// Result of compressing an image, GIF, video, or document before display/upload.

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:postgram/core/theme/design_tokens.dart';
 import 'onboarding_screen_1.dart';
 import 'onboarding_screen_2.dart';
 import 'onboarding_screen_3.dart';
@@ -30,7 +31,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFFBFBFE),
+      backgroundColor: context.palette.background,
       body: PageView(
         controller: _pageController,
         physics: const BouncingScrollPhysics(),

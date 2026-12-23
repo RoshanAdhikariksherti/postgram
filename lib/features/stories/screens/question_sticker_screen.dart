@@ -284,12 +284,16 @@ class _QuestionStickerScreenState extends State<QuestionStickerScreen> {
               icon: const Icon(Icons.arrow_back_ios_new, color: Colors.white),
             ),
             const Spacer(),
-            const Text(
-              'Postgram',
-              style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 20,
-                  fontWeight: FontWeight.w800),
+            const Expanded(
+              child: Text(
+                'Postgram',
+                textAlign: TextAlign.center,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800),
+              ),
             ),
             const Spacer(),
             IconButton(
@@ -367,9 +371,9 @@ class _QuestionStickerScreenState extends State<QuestionStickerScreen> {
     };
 
     Widget card = Container(
-      constraints: const BoxConstraints(maxWidth: 390, minHeight: 150),
+      constraints: const BoxConstraints(maxWidth: 390),
       width: double.infinity,
-      padding: const EdgeInsets.all(18),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: _styleIndex == 0
             ? Colors.black.withValues(alpha: .34)
@@ -408,7 +412,7 @@ class _QuestionStickerScreenState extends State<QuestionStickerScreen> {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                       color: textColor,
-                      fontSize: 21,
+                      fontSize: 16,
                       fontWeight: FontWeight.w800),
                 ),
               ),
@@ -416,10 +420,10 @@ class _QuestionStickerScreenState extends State<QuestionStickerScreen> {
               const Icon(Icons.send_rounded, color: Colors.white, size: 22),
             ],
           ),
-          const SizedBox(height: 15),
+          const SizedBox(height: 8),
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             decoration: BoxDecoration(
               color: Colors.white.withValues(alpha: .2),
               borderRadius: BorderRadius.circular(24),
@@ -429,8 +433,11 @@ class _QuestionStickerScreenState extends State<QuestionStickerScreen> {
               children: [
                 Icon(Icons.person_rounded, color: Colors.white, size: 19),
                 SizedBox(width: 8),
-                Text('Type your question here...',
-                    style: TextStyle(color: Colors.white, fontSize: 13)),
+                Expanded(
+                  child: Text('Type your question here...',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: Colors.white, fontSize: 13)),
+                ),
               ],
             ),
           ),
@@ -447,8 +454,13 @@ class _QuestionStickerScreenState extends State<QuestionStickerScreen> {
         ),
       );
     }
-    return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 24), child: card);
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: SizedBox(
+        width: 342,
+        child: card,
+      ),
+    );
   }
 
   Widget _questionField() => Container(

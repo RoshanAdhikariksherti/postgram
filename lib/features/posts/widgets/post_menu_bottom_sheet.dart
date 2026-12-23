@@ -28,6 +28,8 @@ class PostMenuBottomSheet extends StatelessWidget {
   final VoidCallback? onDeletePressed;
   final VoidCallback? onPinPressed;
   final VoidCallback? onCopyLinkPressed;
+  final VoidCallback? onNotInterestedPressed;
+  final VoidCallback? onHidePressed;
   final VoidCallback? onClose;
 
   const PostMenuBottomSheet({
@@ -46,6 +48,8 @@ class PostMenuBottomSheet extends StatelessWidget {
     this.onDeletePressed,
     this.onPinPressed,
     this.onCopyLinkPressed,
+    this.onNotInterestedPressed,
+    this.onHidePressed,
     this.onClose,
   });
 
@@ -118,6 +122,22 @@ class PostMenuBottomSheet extends StatelessWidget {
               icon: Icons.notifications_off_outlined,
               label: 'Snooze for 30 days',
               onTap: onSnoozePressed,
+            ),
+
+          if (!isOwnPost)
+            _buildMenuItem(
+              context: context,
+              icon: Icons.thumb_down_off_alt_rounded,
+              label: 'Not interested',
+              onTap: onNotInterestedPressed,
+            ),
+
+          if (!isOwnPost)
+            _buildMenuItem(
+              context: context,
+              icon: Icons.visibility_off_outlined,
+              label: 'Hide post',
+              onTap: onHidePressed,
             ),
 
           // Actions the author of the post can perform.
@@ -237,6 +257,8 @@ class PostMenuBottomSheet extends StatelessWidget {
     VoidCallback? onDeletePressed,
     VoidCallback? onPinPressed,
     VoidCallback? onCopyLinkPressed,
+    VoidCallback? onNotInterestedPressed,
+    VoidCallback? onHidePressed,
   }) {
     return showModalBottomSheet(
       context: context,
@@ -257,6 +279,8 @@ class PostMenuBottomSheet extends StatelessWidget {
         onDeletePressed: onDeletePressed,
         onPinPressed: onPinPressed,
         onCopyLinkPressed: onCopyLinkPressed,
+        onNotInterestedPressed: onNotInterestedPressed,
+        onHidePressed: onHidePressed,
         onClose: () => Navigator.of(context).pop(),
       ),
     );

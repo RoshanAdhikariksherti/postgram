@@ -119,53 +119,59 @@ class _SessionsListScreenState extends State<SessionsListScreen> {
   Widget _buildContent(SessionsLoaded state) {
     final sessions = _applySort(state.sessions);
 
-    return Column(
-      children: [
-        _buildDeviceOverview(state),
+    return RefreshIndicator(
+      onRefresh: _loadData,
+      child: SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        child: Column(
+          children: [
+            _buildDeviceOverview(state),
 
-        const SizedBox(height: AppSpacing.md),
+            const SizedBox(height: AppSpacing.md),
 
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  'Active Devices',
-                  style: Theme.of(
-                    context,
-                  ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
-                ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Active Devices',
+                      style: Theme.of(
+                        context,
+                      ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  Text(
+                    '${state.statistics?.activeSessions ?? state.sessions.length} records',
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: Theme.of(context).disabledColor,
+                    ),
+                  ),
+                ],
               ),
-              Text(
-                '${state.statistics?.activeSessions ?? state.sessions.length} records',
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: Theme.of(context).disabledColor,
-                ),
-              ),
-            ],
-          ),
+            ),
+
+            const SizedBox(height: AppSpacing.sm),
+
+            // Filter Chips
+            SessionsFilterChips(
+              selectedFilter: _currentFilter,
+              selectedSort: _currentSort,
+              sortDescending: _sortDescending,
+              onFilterChanged: (filter) => _applyFilter(filter),
+              onSortChanged: (sort, descending) => _applySortBy(sort, descending),
+            ),
+
+            const SizedBox(height: AppSpacing.md),
+
+            // Sessions List
+            _buildSessionsList(sessions, state.currentSession),
+
+            // Bottom Actions
+            _buildBottomActions(state),
+          ],
         ),
-
-        const SizedBox(height: AppSpacing.sm),
-
-        // Filter Chips
-        SessionsFilterChips(
-          selectedFilter: _currentFilter,
-          selectedSort: _currentSort,
-          sortDescending: _sortDescending,
-          onFilterChanged: (filter) => _applyFilter(filter),
-          onSortChanged: (sort, descending) => _applySortBy(sort, descending),
-        ),
-
-        const SizedBox(height: AppSpacing.md),
-
-        // Sessions List
-        Expanded(child: _buildSessionsList(sessions, state.currentSession)),
-
-        // Bottom Actions
-        _buildBottomActions(state),
-      ],
+      ),
     );
   }
 
@@ -246,7 +252,8 @@ class _SessionsListScreenState extends State<SessionsListScreen> {
     }
 
     return ListView.separated(
-      physics: const BouncingScrollPhysics(),
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
       padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
       itemCount: sessions.length,
       separatorBuilder: (context, index) =>

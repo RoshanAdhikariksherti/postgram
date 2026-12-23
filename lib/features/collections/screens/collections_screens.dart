@@ -7,6 +7,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
+import 'package:postgram/core/widgets/media_size_guard.dart';
 import 'package:postgram/features/bookmarks/repositories/bookmark_repository.dart';
 import 'package:postgram/features/collections/repositories/collections_repository.dart';
 import 'package:postgram/features/posts/repositories/post_repository.dart';
@@ -292,13 +294,25 @@ class _CollectionGridCard extends ConsumerWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
-                      collection.sharedWith.isEmpty
-                          ? Icons.lock_outline
-                          : Icons.people_outline_rounded,
+                      !collection.isPrivate
+                          ? Icons.public_rounded
+                          : (collection.sharedWith.isEmpty
+                                ? Icons.lock_outline
+                                : Icons.people_outline_rounded),
                       color: context.palette.onMedia,
                       size: 14,
                     ),
-                    if (collection.sharedWith.isNotEmpty) ...[
+                    if (!collection.isPrivate) ...[
+                      const SizedBox(width: 4),
+                      Text(
+                        'Public',
+                        style: TextStyle(
+                          color: context.palette.onMedia,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ] else if (collection.sharedWith.isNotEmpty) ...[
                       const SizedBox(width: 4),
                       Text(
                         '${collection.sharedWith.length}',
@@ -431,6 +445,7 @@ class _SharedCollectionsScreenState
   Widget build(BuildContext context) {
     final sharedWithMe = ref.watch(sharedCollectionsStreamProvider);
     final myCollections = ref.watch(collectionsStreamProvider);
+    final publicCollections = ref.watch(publicCollectionsStreamProvider);
     return Scaffold(
       backgroundColor: context.palette.background,
       appBar: AppBar(
@@ -505,10 +520,17 @@ class _SharedCollectionsScreenState
                 _collectionTab('All', 0),
                 _collectionTab('Shared With Me', 1),
                 _collectionTab('Shared By Me', 2),
+                _collectionTab('Public', 3),
               ],
             ),
           ),
-          Expanded(child: _buildCollectionResults(sharedWithMe, myCollections)),
+          Expanded(
+            child: _buildCollectionResults(
+              sharedWithMe,
+              myCollections,
+              publicCollections,
+            ),
+          ),
         ],
       ),
     );
@@ -538,6 +560,7 @@ class _SharedCollectionsScreenState
   Widget _buildCollectionResults(
     AsyncValue<List<CollectionModel>> sharedWithMe,
     AsyncValue<List<CollectionModel>> myCollections,
+    AsyncValue<List<CollectionModel>> publicCollections,
   ) {
     final AsyncValue<List<CollectionModel>> selected;
     if (_selectedTab == 1) {
@@ -547,6 +570,11 @@ class _SharedCollectionsScreenState
         (list) => list
             .where((collection) => collection.sharedWith.isNotEmpty)
             .toList(),
+      );
+    } else if (_selectedTab == 3) {
+      final currentUid = FirebaseAuth.instance.currentUser?.uid;
+      selected = publicCollections.whenData(
+        (list) => list.where((c) => c.ownerId != currentUid).toList(),
       );
     } else if (sharedWithMe.hasError) {
       selected = sharedWithMe;
@@ -591,9 +619,13 @@ class _SharedCollectionsScreenState
             context,
             _selectedTab == 2
                 ? 'You have not shared a collection'
-                : 'No shared collections found',
+                : (_selectedTab == 3
+                      ? 'No public collections yet'
+                      : 'No shared collections found'),
             query.isEmpty
-                ? 'Collections shared with you or by you appear here.'
+                ? (_selectedTab == 3
+                      ? 'Public collections people share appear here.'
+                      : 'Collections shared with you or by you appear here.')
                 : 'Try a different search.',
           );
         }
@@ -1243,13 +1275,19 @@ class CollectionDetailScreen extends ConsumerWidget {
                       ],
                     ),
                   const SizedBox(height: 12),
-                  Text(
-                    '${collection.postCount} saved post${collection.postCount == 1 ? '' : 's'}',
-                    style: TextStyle(
-                      color: context.palette.textPrimary,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 15,
-                    ),
+                  Row(
+                    children: [
+                      Text(
+                        '${collection.postCount} saved post${collection.postCount == 1 ? '' : 's'}',
+                        style: TextStyle(
+                          color: context.palette.textPrimary,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 15,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      _privacyChip(context, collection),
+                    ],
                   ),
                 ],
               ),
@@ -1599,6 +1637,47 @@ class _CollectionSavedPostsScreenState
   }
 }
 
+Widget _privacyChip(BuildContext context, CollectionModel collection) {
+  final isPublic = !collection.isPrivate;
+  final color = isPublic ? context.palette.positive : context.palette.brand;
+  final label = isPublic
+      ? 'Public'
+      : (collection.sharedWith.isEmpty
+            ? 'Private'
+            : 'Shared · ${collection.sharedWith.length}');
+  return Container(
+    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: 0.12),
+      borderRadius: BorderRadius.circular(20),
+      border: Border.all(color: color.withValues(alpha: 0.4)),
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(
+          isPublic
+              ? Icons.public_rounded
+              : (collection.sharedWith.isEmpty
+                    ? Icons.lock_outline_rounded
+                    : Icons.people_outline_rounded),
+          size: 13,
+          color: color,
+        ),
+        const SizedBox(width: 4),
+        Text(
+          label,
+          style: TextStyle(
+            color: color,
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
 Widget _collectionMessage(
   BuildContext context,
   String title,
@@ -1606,7 +1685,8 @@ Widget _collectionMessage(
 ) => Center(
   child: Padding(
     padding: const EdgeInsets.all(28),
-    child: Column(
+    child: SingleChildScrollView(
+      child: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         Icon(Icons.bookmarks_outlined, color: context.palette.brand, size: 46),
@@ -1627,6 +1707,7 @@ Widget _collectionMessage(
           style: TextStyle(color: context.palette.textSecondary, fontSize: 12),
         ),
       ],
+    ),
     ),
   ),
 );
@@ -1671,6 +1752,7 @@ class _CollectionFormScreenState extends ConsumerState<CollectionFormScreen> {
   XFile? _coverFile;
   Uint8List? _coverBytes;
   String? _coverUrl;
+  bool _isPrivate = true;
   bool _isSaving = false;
   bool _isPickingCover = false;
   bool _initialized = false;
@@ -1703,6 +1785,7 @@ class _CollectionFormScreenState extends ConsumerState<CollectionFormScreen> {
       _name.text = existing.name;
       _desc.text = existing.description ?? '';
       _coverUrl = existing.coverUrl;
+      _isPrivate = existing.isPrivate;
     }
     if (widget.isEdit && collection?.isLoading == true) {
       return Scaffold(
@@ -1814,14 +1897,17 @@ class _CollectionFormScreenState extends ConsumerState<CollectionFormScreen> {
                             size: 20,
                           ),
                         const SizedBox(width: 8),
-                        Text(
-                          _coverUrl == null && _coverBytes == null
-                              ? 'Select Cover Image'
-                              : 'Change Cover Image',
-                          style: TextStyle(
-                            color: context.palette.brand,
-                            fontWeight: FontWeight.w700,
-                            fontSize: 13,
+                        Flexible(
+                          child: Text(
+                            _coverUrl == null && _coverBytes == null
+                                ? 'Select Cover Image'
+                                : 'Change Cover Image',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: context.palette.brand,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13,
+                            ),
                           ),
                         ),
                       ],
@@ -1950,7 +2036,7 @@ class _CollectionFormScreenState extends ConsumerState<CollectionFormScreen> {
   }
 
   Widget _privacyCard() => Container(
-    padding: const EdgeInsets.all(13),
+    padding: const EdgeInsets.all(6),
     decoration: BoxDecoration(
       color: context.palette.surface,
       borderRadius: BorderRadius.circular(13),
@@ -1958,40 +2044,91 @@ class _CollectionFormScreenState extends ConsumerState<CollectionFormScreen> {
     ),
     child: Row(
       children: [
-        Icon(
-          Icons.lock_outline_rounded,
-          color: context.palette.brand,
-          size: 20,
-        ),
-        const SizedBox(width: 11),
         Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Private',
-                style: TextStyle(
-                  color: context.palette.textPrimary,
-                  fontWeight: FontWeight.w700,
-                  fontSize: 13,
-                ),
-              ),
-              Text(
-                'Only you and invited people can see this',
-                style: TextStyle(
-                  color: context.palette.textSecondary,
-                  fontSize: 11,
-                ),
-              ),
-            ],
+          child: _privacyOption(
+            icon: Icons.lock_outline_rounded,
+            title: 'Private',
+            subtitle: 'Only you and invited people',
+            selected: _isPrivate,
+            onTap: () => setState(() => _isPrivate = true),
           ),
         ),
-        Icon(
-          Icons.check_circle_rounded,
-          color: context.palette.brand,
-          size: 20,
+        const SizedBox(width: 6),
+        Expanded(
+          child: _privacyOption(
+            icon: Icons.public_rounded,
+            title: 'Public',
+            subtitle: 'Anyone can discover it',
+            selected: !_isPrivate,
+            onTap: () => setState(() => _isPrivate = false),
+          ),
         ),
       ],
+    ),
+  );
+
+  Widget _privacyOption({
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required bool selected,
+    required VoidCallback onTap,
+  }) => InkWell(
+    onTap: onTap,
+    borderRadius: BorderRadius.circular(9),
+    child: AnimatedContainer(
+      duration: const Duration(milliseconds: 160),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
+      decoration: BoxDecoration(
+        color: selected ? context.palette.brand : Colors.transparent,
+        borderRadius: BorderRadius.circular(9),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            icon,
+            size: 18,
+            color: selected
+                ? context.palette.onBrand
+                : context.palette.textSecondary,
+          ),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    color: selected
+                        ? context.palette.onBrand
+                        : context.palette.textPrimary,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
+                ),
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: selected
+                        ? context.palette.onBrand
+                        : context.palette.textSecondary,
+                    fontSize: 10.5,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (selected)
+            Icon(
+              Icons.check_circle_rounded,
+              size: 18,
+              color: context.palette.onBrand,
+            ),
+        ],
+      ),
     ),
   );
 
@@ -2004,6 +2141,14 @@ class _CollectionFormScreenState extends ConsumerState<CollectionFormScreen> {
         imageQuality: 88,
       );
       if (image == null) return;
+      if (rejectOversizedMedia(
+        context,
+        image,
+        maxBytes: MediaSizeLimits.postMaxImageBytes,
+        mediaLabel: 'cover photo',
+      )) {
+        return;
+      }
       final bytes = await image.readAsBytes();
       if (!mounted) return;
       setState(() {
@@ -2050,14 +2195,14 @@ class _CollectionFormScreenState extends ConsumerState<CollectionFormScreen> {
           widget.collectionId!,
           name: name,
           description: description,
-          isPrivate: true,
+          isPrivate: _isPrivate,
           coverUrl: uploadedCoverUrl,
         );
       } else {
         createdCollectionId = await repository.createCollection(
           name: name,
           description: description.isEmpty ? null : description,
-          isPrivate: true,
+          isPrivate: _isPrivate,
         );
         if (_coverFile != null) {
           uploadedCoverUrl = await repository.uploadCover(

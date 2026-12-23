@@ -89,6 +89,7 @@ class StoryRail extends StatelessWidget {
             hasActiveStory: true,
             hasUnviewedStory: group.hasUnviewedStories(currentUserId),
             isCreateAction: false,
+            isCloseFriends: group.hasCloseFriendsStory,
             onTap: () => onOpenStory(group.latest),
           ),
         ),
@@ -118,6 +119,7 @@ class _StoryRingItem extends StatelessWidget {
     required this.hasUnviewedStory,
     required this.onTap,
     this.isCreateAction = false,
+    this.isCloseFriends = false,
   });
 
   final String label;
@@ -127,6 +129,7 @@ class _StoryRingItem extends StatelessWidget {
   final bool hasUnviewedStory;
   final VoidCallback onTap;
   final bool isCreateAction;
+  final bool isCloseFriends;
 
   @override
   Widget build(BuildContext context) {
@@ -158,6 +161,7 @@ class _StoryRingItem extends StatelessWidget {
                         child: AnimatedStoryRing(
                           hasUnseen: hasActiveStory && hasUnviewedStory,
                           animate: hasActiveStory && hasUnviewedStory,
+                          isCloseFriends: isCloseFriends,
                           child: AvatarWidget(
                             photoUrl: photoUrl,
                             name: name,

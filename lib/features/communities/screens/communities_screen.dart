@@ -183,7 +183,8 @@ class CommunitiesScreen extends ConsumerWidget {
                   ));
                 }
               }
-            } catch (_) {
+            } catch (e) {
+                debugPrint('[Communities] membership operation failed: $e');
               if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
                     content: Text('Could not update community membership.')));

@@ -8,9 +8,189 @@ import 'package:postgram/features/live/repositories/live_stream_repository.dart'
 import 'package:postgram/features/live/widgets/live_tiktok_effects.dart';
 
 /// TikTok-style live chat with emoji animations, gift effects, and responsive design
+
+/// Opens the full live-chat bottom sheet. Called directly by the viewer
+/// action-rail comment button (and any other external entry point) so the
+/// sheet always opens regardless of widget rebuild timing.
+Future<void> showTikTokLiveChatSheet({
+  required BuildContext context,
+  required WidgetRef ref,
+  required String streamId,
+  required bool allowComments,
+  required List<LiveChatMessage> initialMessages,
+  void Function(String text)? onCommentSent,
+}) async {
+  final controller = TextEditingController();
+  final palette = context.palette;
+  final chatHistory = ref
+      .read(liveStreamRepositoryProvider)
+      .streamChat(streamId);
+
+  void sendComment() {
+    final text = controller.text.trim();
+    if (text.isEmpty || !allowComments) return;
+    onCommentSent?.call(text);
+    controller.clear();
+  }
+
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    // Transparent so the live video stays visible behind the sheet.
+    backgroundColor: Colors.transparent,
+    builder: (sheetContext) {
+      final insets = MediaQuery.viewInsetsOf(sheetContext).bottom;
+      final screenH = MediaQuery.sizeOf(sheetContext).height;
+      return Padding(
+        padding: EdgeInsets.only(bottom: insets),
+        child: Container(
+          height: (screenH - insets - 24).clamp(240.0, screenH * 0.8),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.65),
+            borderRadius: const BorderRadius.vertical(
+              top: Radius.circular(24),
+            ),
+            border: Border(
+              top: BorderSide(color: palette.border.withValues(alpha: 0.4)),
+            ),
+          ),
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 8, 10, 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Live chat · ${initialMessages.length}',
+                        style: TextStyle(
+                          color: palette.textPrimary,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.of(sheetContext).pop(),
+                      icon: Icon(Icons.close, color: palette.textSecondary),
+                    ),
+                  ],
+                ),
+              ),
+              Divider(height: 1, color: palette.border),
+              Expanded(
+                child: StreamBuilder<List<LiveChatMessage>>(
+                  stream: chatHistory,
+                  initialData: initialMessages,
+                  builder: (context, snapshot) {
+                    final history = snapshot.data ?? initialMessages;
+                    if (history.isEmpty) {
+                      return Center(
+                        child: Text(
+                          'No comments yet',
+                          style: TextStyle(color: palette.textSecondary),
+                        ),
+                      );
+                    }
+                    return ListView.builder(
+                      reverse: true,
+                      padding: const EdgeInsets.all(14),
+                      itemCount: history.length,
+                      itemBuilder: (context, index) {
+                        final message = history[index];
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              CircleAvatar(
+                                radius: 17,
+                                backgroundImage: message.photoUrl == null
+                                    ? null
+                                    : NetworkImage(message.photoUrl!),
+                                child: message.photoUrl == null
+                                    ? const Icon(Icons.person, size: 17)
+                                    : null,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      message.username,
+                                      style: TextStyle(
+                                        color: palette.textSecondary,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      message.text,
+                                      style: TextStyle(
+                                        color: palette.textPrimary,
+                                        fontSize: 14,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    );
+                  },
+                ),
+              ),
+              if (allowComments)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: controller,
+                          onSubmitted: (_) => sendComment(),
+                          style: TextStyle(color: palette.textPrimary),
+                          decoration: InputDecoration(
+                            hintText: 'Write a comment…',
+                            filled: true,
+                            fillColor: palette.surface,
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(22),
+                              borderSide: BorderSide.none,
+                            ),
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 12,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton.filled(
+                        onPressed: sendComment,
+                        icon: const Icon(Icons.send_rounded),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+  controller.dispose();
+}
+
 class TikTokLiveChat extends ConsumerStatefulWidget {
   final String streamId;
   final bool allowComments;
+  final bool allowGifts;
   final Function(String)? onCommentSent;
   final Function(String)? onEmojiSent;
   final Function(TikTokGiftOption)? onGiftSent;
@@ -23,6 +203,7 @@ class TikTokLiveChat extends ConsumerStatefulWidget {
     super.key,
     required this.streamId,
     this.allowComments = true,
+    this.allowGifts = true,
     this.onCommentSent,
     this.onEmojiSent,
     this.onGiftSent,
@@ -37,7 +218,6 @@ class TikTokLiveChat extends ConsumerStatefulWidget {
 }
 
 class _TikTokLiveChatState extends ConsumerState<TikTokLiveChat> {
-  final TextEditingController _commentController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   final List<_ChatMessageData> _displayMessages = [];
   final List<_EmojiBurstData> _emojiBursts = [];
@@ -234,178 +414,12 @@ class _TikTokLiveChatState extends ConsumerState<TikTokLiveChat> {
     });
   }
 
-  void _sendComment() {
-    final text = _commentController.text.trim();
-    if (text.isEmpty || !widget.allowComments) return;
-    widget.onCommentSent?.call(text);
-    _commentController.clear();
-    FocusScope.of(context).unfocus();
-  }
-
-  Future<void> _openFullChat() async {
-    final controller = TextEditingController();
-    final palette = context.palette;
-    final chatHistory = ref
-        .read(liveStreamRepositoryProvider)
-        .streamChat(widget.streamId);
-
-    void sendComment() {
-      final text = controller.text.trim();
-      if (text.isEmpty || !widget.allowComments) return;
-      widget.onCommentSent?.call(text);
-      controller.clear();
-    }
-
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: palette.elevated,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (sheetContext) => Padding(
-        padding: EdgeInsets.only(
-          bottom: MediaQuery.viewInsetsOf(sheetContext).bottom,
-        ),
-        child: SizedBox(
-          height: MediaQuery.sizeOf(sheetContext).height * 0.72,
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 8, 10, 8),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Live chat · ${widget.messages.length}',
-                        style: TextStyle(
-                          color: palette.textPrimary,
-                          fontSize: 17,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: () => Navigator.of(sheetContext).pop(),
-                      icon: Icon(Icons.close, color: palette.textSecondary),
-                    ),
-                  ],
-                ),
-              ),
-              Divider(height: 1, color: palette.border),
-              Expanded(
-                child: StreamBuilder<List<LiveChatMessage>>(
-                  stream: chatHistory,
-                  initialData: widget.messages,
-                  builder: (context, snapshot) {
-                    final history = snapshot.data ?? widget.messages;
-                    if (history.isEmpty) {
-                      return Center(
-                        child: Text(
-                          'No comments yet',
-                          style: TextStyle(color: palette.textSecondary),
-                        ),
-                      );
-                    }
-                    return ListView.builder(
-                      reverse: true,
-                      padding: const EdgeInsets.all(14),
-                      itemCount: history.length,
-                      itemBuilder: (context, index) {
-                        final message = history[index];
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 12),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              CircleAvatar(
-                                radius: 17,
-                                backgroundImage: message.photoUrl == null
-                                    ? null
-                                    : NetworkImage(message.photoUrl!),
-                                child: message.photoUrl == null
-                                    ? const Icon(Icons.person, size: 17)
-                                    : null,
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      message.username,
-                                      style: TextStyle(
-                                        color: palette.textSecondary,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 3),
-                                    Text(
-                                      message.text,
-                                      style: TextStyle(
-                                        color: palette.textPrimary,
-                                        fontSize: 14,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    );
-                  },
-                ),
-              ),
-              if (widget.allowComments)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: controller,
-                          onSubmitted: (_) => sendComment(),
-                          style: TextStyle(color: palette.textPrimary),
-                          decoration: InputDecoration(
-                            hintText: 'Write a comment…',
-                            filled: true,
-                            fillColor: palette.surface,
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(22),
-                              borderSide: BorderSide.none,
-                            ),
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 12,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      IconButton.filled(
-                        onPressed: sendComment,
-                        icon: const Icon(Icons.send_rounded),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-    controller.dispose();
-  }
-
   void _sendEmoji(String emoji) {
     widget.onEmojiSent?.call(emoji);
   }
 
   void _sendGift(TikTokGiftOption gift) {
+    if (!widget.allowGifts) return;
     widget.onGiftSent?.call(gift);
     // Local preview animation
     _addGiftAnimation(
@@ -424,7 +438,6 @@ class _TikTokLiveChatState extends ConsumerState<TikTokLiveChat> {
 
   @override
   void dispose() {
-    _commentController.dispose();
     _scrollController.dispose();
     _cleanupTimer?.cancel();
     super.dispose();
@@ -432,78 +445,31 @@ class _TikTokLiveChatState extends ConsumerState<TikTokLiveChat> {
 
   @override
   Widget build(BuildContext context) {
-    final palette = context.palette;
-
     return Column(
       children: [
         // Chat messages area
         Expanded(
           child: Stack(
             children: [
-              // Short-lived comments keep the live picture clear. Older
-              // comments remain available from View all or the comment box.
-              Column(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(14, 8, 8, 0),
-                    child: Row(
-                      children: [
-                        Text(
-                          'Recent comments',
-                          style: TextStyle(
-                            color: palette.textSecondary,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                          ),
+              // TikTok/Facebook style: comments, gifts and emoji all float
+              // from the bottom-left upward and hide near the top 30%.
+              const SizedBox.expand(),
+
+              // Floating comment bubbles rising bottom-left -> top 30%
+              ..._displayMessages.map(
+                (msg) => _FloatingCommentBubble(
+                  key: ValueKey(msg.id),
+                  message: msg,
+                  onDone: () {
+                    if (mounted) {
+                      setState(
+                        () => _displayMessages.removeWhere(
+                          (m) => m.id == msg.id,
                         ),
-                        const Spacer(),
-                        TextButton.icon(
-                          onPressed: _openFullChat,
-                          icon: const Icon(Icons.forum_outlined, size: 15),
-                          label: const Text('View all'),
-                          style: TextButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            foregroundColor: palette.textPrimary,
-                            textStyle: const TextStyle(fontSize: 11),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Expanded(
-                    child: ListView.builder(
-                      controller: _scrollController,
-                      reverse: true,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
-                      ),
-                      itemCount: _displayMessages.length,
-                      itemBuilder: (context, index) {
-                        final msg =
-                            _displayMessages[_displayMessages.length -
-                                1 -
-                                index];
-                        final age = DateTime.now().difference(msg.timestamp);
-                        final fadeProgress =
-                            ((const Duration(seconds: 5).inMilliseconds -
-                                        age.inMilliseconds) /
-                                    1000)
-                                .clamp(0.0, 1.0)
-                                .toDouble();
-                        return AnimatedOpacity(
-                          key: ValueKey(msg.id),
-                          opacity: fadeProgress,
-                          duration: const Duration(milliseconds: 250),
-                          child: _ChatBubble(
-                            message: msg,
-                            isOwn: msg.username == 'You',
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ],
+                      );
+                    }
+                  },
+                ),
               ),
 
               // Emoji bursts overlay
@@ -545,6 +511,7 @@ class _TikTokLiveChatState extends ConsumerState<TikTokLiveChat> {
             onEmojiTap: _sendEmoji,
             onEmojiPickerTap: () => setState(() => _showEmojiPicker = true),
             onGiftTap: () => setState(() => _showGiftPicker = true),
+            allowGifts: widget.allowGifts,
           ),
 
         // Full emoji picker
@@ -565,16 +532,6 @@ class _TikTokLiveChatState extends ConsumerState<TikTokLiveChat> {
               setState(() => _showGiftPicker = false);
             },
             onClose: () => setState(() => _showGiftPicker = false),
-          ),
-
-        // Comment input
-        if (widget.allowComments)
-          _CommentInput(
-            controller: _commentController,
-            onSend: _sendComment,
-            onEmojiTap: () => setState(() => _showEmojiPicker = true),
-            onHistoryTap: _openFullChat,
-            onGiftTap: () => setState(() => _showGiftPicker = true),
           ),
       ],
     );
@@ -638,28 +595,110 @@ class _GiftAnimationData {
   });
 }
 
-/// Individual chat bubble
-class _ChatBubble extends StatelessWidget {
-  final _ChatMessageData message;
-  final bool isOwn;
+/// Shared TikTok/Facebook-style float: [child] rises from the bottom-left
+/// towards the top 30% line of the live view and hides once it gets there.
+class _FloatingLiveItem extends StatefulWidget {
+  final Widget child;
+  final Duration duration;
+  final VoidCallback onDone;
 
-  const _ChatBubble({required this.message, required this.isOwn});
+  const _FloatingLiveItem({
+    required this.child,
+    required this.duration,
+    required this.onDone,
+  });
+
+  @override
+  State<_FloatingLiveItem> createState() => _FloatingLiveItemState();
+}
+
+class _FloatingLiveItemState extends State<_FloatingLiveItem>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: widget.duration,
+  )..forward().whenComplete(widget.onDone);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, child) {
+        final p = _controller.value;
+        // Start just above the bottom edge, end at the top-30% line.
+        final y = 0.95 - p * 1.35; // 0.95 -> -0.4
+        // Pop in quickly, hold, then fade out as the top 30% is reached.
+        final opacity = p < 0.06
+            ? p / 0.06
+            : p > 0.88
+            ? (1.0 - p) / 0.12
+            : 1.0;
+        return Align(
+          alignment: Alignment(-1, y.clamp(-1.0, 1.0)),
+          child: Padding(
+            padding: const EdgeInsets.only(left: 14),
+            child: Opacity(
+              opacity: opacity.clamp(0.0, 1.0),
+              child: child,
+            ),
+          ),
+        );
+      },
+      child: widget.child,
+    );
+  }
+}
+
+/// A single comment rising bottom-left -> top 30%, TikTok live style.
+class _FloatingCommentBubble extends StatelessWidget {
+  final _ChatMessageData message;
+
+  const _FloatingCommentBubble({
+    super.key,
+    required this.message,
+    required this.onDone,
+  });
+
+  final VoidCallback onDone;
 
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
+    final isOwn = message.username == 'You';
 
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: isOwn
-            ? MainAxisAlignment.end
-            : MainAxisAlignment.start,
-        children: [
-          if (!isOwn) ...[
+    return _FloatingLiveItem(
+      duration: const Duration(milliseconds: 5200),
+      onDone: onDone,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.sizeOf(context).width * 0.62,
+        ),
+        decoration: BoxDecoration(
+          color: isOwn
+              ? palette.brand.withValues(alpha: 0.24)
+              : Colors.black.withValues(alpha: 0.35),
+          borderRadius: const BorderRadius.horizontal(
+            right: Radius.circular(18),
+          ),
+          border: Border.all(
+            color: isOwn
+                ? palette.brand.withValues(alpha: 0.5)
+                : Colors.white.withValues(alpha: 0.08),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
             CircleAvatar(
-              radius: 16,
+              radius: 14,
               backgroundImage: message.photoUrl != null
                   ? NetworkImage(message.photoUrl!)
                   : null,
@@ -671,67 +710,43 @@ class _ChatBubble extends StatelessWidget {
                           : '?',
                       style: const TextStyle(
                         color: Colors.white,
-                        fontSize: 12,
+                        fontSize: 11,
                         fontWeight: FontWeight.w700,
                       ),
                     )
                   : null,
             ),
             const SizedBox(width: 8),
-          ],
-          Flexible(
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              decoration: BoxDecoration(
-                color: isOwn
-                    ? palette.brand.withValues(alpha: 0.3)
-                    : Colors.black.withValues(alpha: 0.5),
-                borderRadius: BorderRadius.only(
-                  topLeft: const Radius.circular(18),
-                  topRight: const Radius.circular(18),
-                  bottomLeft: Radius.circular(isOwn ? 18 : 4),
-                  bottomRight: Radius.circular(isOwn ? 4 : 18),
-                ),
-                border: Border.all(
-                  color: isOwn
-                      ? palette.brand.withValues(alpha: 0.5)
-                      : Colors.white.withValues(alpha: 0.1),
-                ),
-              ),
+            Flexible(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (!isOwn)
-                    Text(
-                      message.username,
-                      style: TextStyle(
-                        color: palette.brand,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                      ),
+                  Text(
+                    message.username,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: palette.brand,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
                     ),
+                  ),
                   Text(
                     message.text,
-                    style: TextStyle(
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
                       color: Colors.white,
-                      fontSize: 13.5,
-                      height: 1.3,
+                      fontSize: 13,
+                      height: 1.25,
                     ),
                   ),
                 ],
               ),
             ),
-          ),
-          if (isOwn) ...[
-            const SizedBox(width: 8),
-            CircleAvatar(
-              radius: 16,
-              backgroundColor: palette.brand.withValues(alpha: 0.3),
-              child: const Icon(Icons.person, size: 16, color: Colors.white70),
-            ),
           ],
-        ],
+        ),
       ),
     );
   }
@@ -774,89 +789,84 @@ class _EmojiBurstWidgetState extends State<_EmojiBurstWidget>
       builder: (context, _) {
         final progress = _controller.value;
 
-        // Fade in (0-0.15), hold (0.15-0.7), fade out (0.7-1.0)
+        // Pop in fast, then fade out while approaching the top 30% line.
         double opacity;
-        if (progress < 0.15) {
-          opacity = progress / 0.15;
-        } else if (progress < 0.7) {
+        if (progress < 0.12) {
+          opacity = progress / 0.12;
+        } else if (progress < 0.8) {
           opacity = 1.0;
         } else {
-          opacity = (1.0 - progress) / 0.3;
+          opacity = (1.0 - progress) / 0.2;
         }
         opacity = opacity.clamp(0.0, 1.0);
 
-        // Scale animation: pop in, slight grow, then shrink
-        double scale;
-        if (progress < 0.15) {
-          scale = 0.5 + (progress / 0.15) * 0.6;
-        } else if (progress < 0.3) {
-          scale = 1.1 + (progress - 0.15) * 0.3;
-        } else {
-          scale = 1.1 - (progress - 0.3) * 0.15;
-        }
-        scale = scale.clamp(0.5, 1.4);
+        // Emoji scale: quick pop then settle.
+        final scale = progress < 0.12
+            ? 0.5 + (progress / 0.12) * 0.6
+            : 1.1 - (progress - 0.12) * 0.12;
+        final emojiScale = scale.clamp(0.5, 1.2);
 
-        // Vertical movement: start from bottom, float up
-        final verticalOffset = -progress * 180;
+        // Rise from the bottom edge towards the top-30% line.
+        final y = 0.95 - progress * 1.35;
 
-        // Horizontal drift with sine wave
+        // Small horizontal drift around the left column.
         final horizontalDrift =
-            math.sin(progress * math.pi * 2) * 15 +
-            widget.data.drift * progress * 0.5;
+            math.sin(progress * math.pi * 2) * 10 +
+            widget.data.drift * progress * 0.3;
 
-        return Positioned(
-          left: widget.data.left * MediaQuery.sizeOf(context).width,
-          bottom: 120 + verticalOffset,
-          child: Opacity(
-            opacity: opacity,
-            child: Transform.translate(
-              offset: Offset(horizontalDrift, 0),
-              child: Transform.rotate(
-                angle: math.sin(progress * math.pi * 2) * 0.15,
-                child: Transform.scale(
-                  scale: scale,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      // Username label
-                      if (progress < 0.7)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.6),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            widget.data.username,
-                            style: const TextStyle(
-                              color: Colors.white70,
-                              fontSize: 10,
-                              fontWeight: FontWeight.w600,
+        return Align(
+          alignment: Alignment(-1, y.clamp(-1.0, 1.0)),
+          child: Padding(
+            padding: const EdgeInsets.only(left: 14),
+            child: Opacity(
+              opacity: opacity,
+              child: Transform.translate(
+                offset: Offset(horizontalDrift, 0),
+                child: Transform.rotate(
+                  angle: math.sin(progress * math.pi * 2) * 0.12,
+                  child: Transform.scale(
+                    scale: emojiScale,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (progress < 0.75)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2,
                             ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.6),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              widget.data.username,
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        Text(
+                          widget.data.emoji,
+                          style: TextStyle(
+                            fontSize: widget.data.size,
+                            shadows: [
+                              Shadow(
+                                color: Colors.black.withValues(alpha: 0.8),
+                                blurRadius: 8,
+                                offset: const Offset(0, 2),
+                              ),
+                              Shadow(
+                                color: Colors.pink.withValues(alpha: 0.6),
+                                blurRadius: 16,
+                              ),
+                            ],
                           ),
                         ),
-                      // Emoji
-                      Text(
-                        widget.data.emoji,
-                        style: TextStyle(
-                          fontSize: widget.data.size * scale,
-                          shadows: [
-                            Shadow(
-                              color: Colors.black.withValues(alpha: 0.8),
-                              blurRadius: 8,
-                              offset: const Offset(0, 2),
-                            ),
-                            Shadow(
-                              color: Colors.pink.withValues(alpha: 0.6),
-                              blurRadius: 16,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -924,229 +934,59 @@ class _GiftAnimationWidgetState extends State<_GiftAnimationWidget>
       animation: _controller,
       builder: (context, _) {
         final progress = _controller.value;
-
-        return _buildGiftAnimation(progress, style, color);
+        return _buildRisingBanner(progress, style, color);
       },
     );
   }
 
-  Widget _buildGiftAnimation(
-    double progress,
-    GiftAnimationStyle style,
-    Color color,
-  ) {
-    final size = MediaQuery.sizeOf(context);
+  /// One shared TikTok/Facebook-style gift animation: a banner that rises
+  /// from the bottom-left and hides once it reaches the top 30%.
+  Widget _buildRisingBanner(double p, GiftAnimationStyle style, Color color) {
+    final opacity = p < 0.08
+        ? p / 0.08
+        : p > 0.86
+        ? (1.0 - p) / 0.14
+        : 1.0;
+    final scale = p < 0.12 ? 0.7 + (p / 0.12) * 0.3 : 1.0;
+    final y = 0.95 - p * 1.35;
+    final sway = math.sin(p * math.pi * 2) * 14;
 
-    switch (style) {
-      case GiftAnimationStyle.explode:
-        return _buildExplodeAnimation(progress, color, size);
-      case GiftAnimationStyle.rain:
-        return _buildRainAnimation(progress, color, size);
-      case GiftAnimationStyle.spiral:
-        return _buildSpiralAnimation(progress, color, size);
-      case GiftAnimationStyle.float:
-        return _buildFloatAnimation(progress, color, size);
-      case GiftAnimationStyle.bounce:
-        return _buildBounceAnimation(progress, color, size);
-      case GiftAnimationStyle.pop:
-        return _buildPopAnimation(progress, color, size);
-    }
-  }
-
-  Widget _buildExplodeAnimation(double p, Color color, Size size) {
-    final opacity = p < 0.2 ? p / 0.2 : (p < 0.8 ? 1.0 : (1.0 - p) / 0.2);
-    final scale = p < 0.15 ? 0.3 + p / 0.15 * 1.2 : 1.5 - (p - 0.15) * 0.6;
-
-    return Positioned(
-      left: size.width / 2 - 80,
-      top: size.height * 0.3,
-      child: Opacity(
-        opacity: opacity.clamp(0.0, 1.0),
-        child: Transform.scale(
-          scale: scale.clamp(0.3, 2.0),
-          child: Column(
-            children: [
-              Text(
-                widget.data.giftOption.emoji,
-                style: const TextStyle(fontSize: 100),
-              ),
-              const SizedBox(height: 8),
-              Container(
+    return Align(
+      alignment: Alignment(-1, y.clamp(-1.0, 1.0)),
+      child: Padding(
+        padding: const EdgeInsets.only(left: 14),
+        child: Opacity(
+          opacity: opacity.clamp(0.0, 1.0),
+          child: Transform.translate(
+            offset: Offset(sway, 0),
+            child: Transform.scale(
+              scale: scale,
+              child: Container(
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
+                  horizontal: 12,
                   vertical: 8,
                 ),
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.7),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: color, width: 2),
+                constraints: BoxConstraints(
+                  maxWidth: MediaQuery.sizeOf(context).width * 0.7,
                 ),
-                child: Column(
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.55),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: color, width: 1.5),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      widget.data.gift.username,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w800,
-                      ),
+                      widget.data.giftOption.emoji,
+                      style: const TextStyle(fontSize: 34),
                     ),
-                    Text(
-                      'sent ${widget.data.giftOption.name}',
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontSize: 13,
-                      ),
-                    ),
-                    Text(
-                      '${widget.data.giftOption.points} pts',
-                      style: TextStyle(
-                        color: color,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
+                    const SizedBox(width: 10),
+                    Flexible(child: _buildGiftInfoBox(color)),
                   ],
                 ),
               ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildRainAnimation(double p, Color color, Size size) {
-    final opacity = p < 0.1 ? p / 0.1 : (p < 0.9 ? 1.0 : (1.0 - p) / 0.1);
-
-    return Positioned.fill(
-      child: Opacity(
-        opacity: opacity.clamp(0.0, 1.0),
-        child: Stack(
-          children: List.generate(15, (i) {
-            final delay = i / 15;
-            final itemProgress = (p - delay).clamp(0.0, 1.0);
-            if (itemProgress <= 0) return const SizedBox.shrink();
-
-            final left = (i * 67) % 100 / 100 * size.width;
-            final top = itemProgress * size.height;
-            final drift = math.sin(itemProgress * math.pi * 2) * 30;
-
-            return Positioned(
-              left: left,
-              top: top,
-              child: Transform.translate(
-                offset: Offset(drift, 0),
-                child: Text(
-                  widget.data.giftOption.emoji,
-                  style: TextStyle(fontSize: 24 + (i % 3) * 12),
-                ),
-              ),
-            );
-          }),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSpiralAnimation(double p, Color color, Size size) {
-    final opacity = p < 0.15 ? p / 0.15 : (p < 0.85 ? 1.0 : (1.0 - p) / 0.15);
-    final angle = p * math.pi * 8;
-    final radius = p * 150;
-
-    return Positioned(
-      left: size.width / 2 - 60 + math.cos(angle) * radius,
-      top: size.height * 0.35 + math.sin(angle) * radius * 0.5,
-      child: Opacity(
-        opacity: opacity.clamp(0.0, 1.0),
-        child: Transform.rotate(
-          angle: angle,
-          child: Column(
-            children: [
-              Text(
-                widget.data.giftOption.emoji,
-                style: const TextStyle(fontSize: 80),
-              ),
-              const SizedBox(height: 8),
-              _buildGiftInfoBox(color),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildFloatAnimation(double p, Color color, Size size) {
-    final opacity = p < 0.2 ? p / 0.2 : (p < 0.8 ? 1.0 : (1.0 - p) / 0.2);
-    final verticalOffset = -p * 200;
-    final sway = math.sin(p * math.pi * 4) * 40;
-
-    return Positioned(
-      left: size.width / 2 - 70 + sway,
-      top: size.height * 0.4 + verticalOffset,
-      child: Opacity(
-        opacity: opacity.clamp(0.0, 1.0),
-        child: Column(
-          children: [
-            Text(
-              widget.data.giftOption.emoji,
-              style: const TextStyle(fontSize: 90),
             ),
-            const SizedBox(height: 8),
-            _buildGiftInfoBox(color),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildBounceAnimation(double p, Color color, Size size) {
-    final opacity = p < 0.15 ? p / 0.15 : (p < 0.85 ? 1.0 : (1.0 - p) / 0.15);
-    final bounce = math.sin(p * math.pi * 3) * (1 - p) * 60;
-    final scale = 0.5 + math.sin(p * math.pi) * 0.5;
-
-    return Positioned(
-      left: size.width / 2 - 60,
-      top: size.height * 0.35 - bounce,
-      child: Opacity(
-        opacity: opacity.clamp(0.0, 1.0),
-        child: Transform.scale(
-          scale: scale.clamp(0.5, 1.5),
-          child: Column(
-            children: [
-              Text(
-                widget.data.giftOption.emoji,
-                style: const TextStyle(fontSize: 85),
-              ),
-              const SizedBox(height: 8),
-              _buildGiftInfoBox(color),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildPopAnimation(double p, Color color, Size size) {
-    final opacity = p < 0.1 ? p / 0.1 : (p < 0.9 ? 1.0 : (1.0 - p) / 0.1);
-    final scale = p < 0.2 ? 0.1 + p / 0.2 * 1.3 : 1.4 - (p - 0.2) * 0.5;
-
-    return Positioned(
-      left: size.width / 2 - 50,
-      top: size.height * 0.35,
-      child: Opacity(
-        opacity: opacity.clamp(0.0, 1.0),
-        child: Transform.scale(
-          scale: scale.clamp(0.1, 1.5),
-          child: Column(
-            children: [
-              Text(
-                widget.data.giftOption.emoji,
-                style: const TextStyle(fontSize: 70),
-              ),
-              const SizedBox(height: 8),
-              _buildGiftInfoBox(color),
-            ],
           ),
         ),
       ),
@@ -1184,22 +1024,29 @@ class _GiftAnimationWidgetState extends State<_GiftAnimationWidget>
                 : null,
           ),
           const SizedBox(width: 8),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                widget.data.gift.username,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w800,
+          Flexible(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  widget.data.gift.username,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
-              ),
-              Text(
-                'sent ${widget.data.giftOption.name}  ${widget.data.giftOption.points} pts',
-                style: TextStyle(color: Colors.white70, fontSize: 11),
-              ),
-            ],
+                Text(
+                  'sent ${widget.data.giftOption.name}  ${widget.data.giftOption.points} pts',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: Colors.white70, fontSize: 11),
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -1213,18 +1060,18 @@ class _QuickEmojiBar extends StatelessWidget {
   final Function(String) onEmojiTap;
   final VoidCallback onEmojiPickerTap;
   final VoidCallback onGiftTap;
+  final bool allowGifts;
 
   const _QuickEmojiBar({
     required this.emojis,
     required this.onEmojiTap,
     required this.onEmojiPickerTap,
     required this.onGiftTap,
+    this.allowGifts = true,
   });
 
   @override
   Widget build(BuildContext context) {
-    final palette = context.palette;
-
     return Container(
       height: 48,
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -1266,13 +1113,14 @@ class _QuickEmojiBar extends StatelessWidget {
 
           const SizedBox(width: 6),
 
-          // Gift button
-          _QuickActionButton(
-            icon: Icons.card_giftcard_rounded,
-            color: Colors.amberAccent,
-            onTap: onGiftTap,
-            tooltip: 'Gifts',
-          ),
+          // Gift button (only while the host allows gifts)
+          if (allowGifts)
+            _QuickActionButton(
+              icon: Icons.card_giftcard_rounded,
+              color: Colors.amberAccent,
+              onTap: onGiftTap,
+              tooltip: 'Gifts',
+            ),
         ],
       ),
     );
@@ -1741,7 +1589,6 @@ class _GiftPickerPanel extends StatefulWidget {
 class _GiftPickerPanelState extends State<_GiftPickerPanel>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
-  int _selectedCategoryIndex = 0;
 
   @override
   void initState() {
@@ -1750,11 +1597,6 @@ class _GiftPickerPanelState extends State<_GiftPickerPanel>
       length: getGiftCategories().length,
       vsync: this,
     );
-    _tabController.addListener(() {
-      if (!_tabController.indexIsChanging) {
-        setState(() => _selectedCategoryIndex = _tabController.index);
-      }
-    });
   }
 
   @override
@@ -1770,6 +1612,9 @@ class _GiftPickerPanelState extends State<_GiftPickerPanel>
     final screenH = MediaQuery.sizeOf(context).height;
 
     return Container(
+      // Lift the panel 10px so the last gift row is not clipped by the
+      // bottom edge of the screen.
+      margin: const EdgeInsets.only(bottom: 10),
       height: (screenH * 0.45).clamp(300.0, 420.0),
       decoration: BoxDecoration(
         color: palette.elevated,
@@ -1869,9 +1714,9 @@ class _GiftGridView extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: 4,
-        mainAxisSpacing: 12,
-        crossAxisSpacing: 12,
-        childAspectRatio: 0.85,
+        mainAxisSpacing: 10,
+        crossAxisSpacing: 10,
+        mainAxisExtent: 114,
       ),
       itemCount: gifts.length,
       itemBuilder: (context, index) {
@@ -1881,6 +1726,7 @@ class _GiftGridView extends StatelessWidget {
         return GestureDetector(
           onTap: () => onGiftTap(gift),
           child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
             decoration: BoxDecoration(
               color: palette.surface,
               borderRadius: BorderRadius.circular(16),
@@ -1900,6 +1746,7 @@ class _GiftGridView extends StatelessWidget {
             ),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
               children: [
                 // Gift emoji with animation
                 TweenAnimationBuilder<double>(
@@ -1908,9 +1755,9 @@ class _GiftGridView extends StatelessWidget {
                   curve: Curves.easeOutBack,
                   builder: (_, scale, child) =>
                       Transform.scale(scale: scale, child: child),
-                  child: Text(gift.emoji, style: const TextStyle(fontSize: 36)),
+                  child: Text(gift.emoji, style: const TextStyle(fontSize: 28)),
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 4),
                 // Gift name
                 Text(
                   gift.name,
@@ -1923,7 +1770,7 @@ class _GiftGridView extends StatelessWidget {
                     fontWeight: FontWeight.w700,
                   ),
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 2),
                 // Points
                 Row(
                   mainAxisAlignment: MainAxisAlignment.center,
@@ -1933,7 +1780,7 @@ class _GiftGridView extends StatelessWidget {
                       size: 10,
                       color: gift.color,
                     ),
-                    const SizedBox(width: 4),
+                    const SizedBox(width: 3),
                     Text(
                       '${gift.points}',
                       style: TextStyle(
@@ -1945,7 +1792,7 @@ class _GiftGridView extends StatelessWidget {
                   ],
                 ),
                 if (isPremium) ...[
-                  const SizedBox(height: 4),
+                  const SizedBox(height: 3),
                   Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 6,
@@ -1974,107 +1821,3 @@ class _GiftGridView extends StatelessWidget {
   }
 }
 
-/// Comment input bar
-class _CommentInput extends StatelessWidget {
-  final TextEditingController controller;
-  final VoidCallback? onSend;
-  final VoidCallback onEmojiTap;
-  final VoidCallback onHistoryTap;
-  final VoidCallback onGiftTap;
-
-  const _CommentInput({
-    required this.controller,
-    required this.onSend,
-    required this.onEmojiTap,
-    required this.onHistoryTap,
-    required this.onGiftTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = context.palette;
-
-    return Container(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-      decoration: BoxDecoration(
-        color: palette.elevated,
-        border: Border(top: BorderSide(color: palette.border)),
-      ),
-      child: Row(
-        children: [
-          // Emoji button
-          IconButton(
-            onPressed: onEmojiTap,
-            icon: Icon(
-              Icons.emoji_emotions_rounded,
-              color: palette.textSecondary,
-              size: 22,
-            ),
-            tooltip: 'Emojis',
-          ),
-          IconButton(
-            onPressed: onHistoryTap,
-            icon: Icon(
-              Icons.forum_outlined,
-              color: palette.textSecondary,
-              size: 20,
-            ),
-            tooltip: 'View all comments',
-          ),
-          // Text field
-          Expanded(
-            child: Container(
-              height: 44,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              decoration: BoxDecoration(
-                color: palette.surface,
-                borderRadius: BorderRadius.circular(22),
-                border: Border.all(color: palette.border),
-              ),
-              child: TextField(
-                controller: controller,
-                onSubmitted: (_) => onSend?.call(),
-                style: TextStyle(color: palette.textPrimary, fontSize: 14),
-                decoration: InputDecoration(
-                  hintText: 'Say something...',
-                  hintStyle: TextStyle(
-                    color: palette.textSecondary,
-                    fontSize: 14,
-                  ),
-                  border: InputBorder.none,
-                  isDense: true,
-                  contentPadding: EdgeInsets.zero,
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          // Gift button
-          IconButton(
-            onPressed: onGiftTap,
-            icon: Icon(
-              Icons.card_giftcard_rounded,
-              color: Colors.amberAccent,
-              size: 22,
-            ),
-            tooltip: 'Gifts',
-          ),
-          const SizedBox(width: 8),
-          // Send button
-          GestureDetector(
-            onTap: onSend,
-            child: Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                color: palette.brand,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(Icons.send_rounded, color: Colors.white, size: 20),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}

@@ -82,6 +82,42 @@ class FeedPreferencesRepository {
     }
   }
 
+  /// Reads the persisted feed filter (from the Filter Your Feed screen),
+  /// stored under the `feedFilter` key of the same preferences doc.
+  ///
+  /// Returns `null` when the user never applied any filter.
+  Future<Map<String, dynamic>?> getFeedFilter() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return null;
+    try {
+      final snapshot =
+          await _firestore.collection(_collectionName).doc(user.uid).get();
+      if (!snapshot.exists) return null;
+      final filter = snapshot.data()!['feedFilter'];
+      if (filter is Map<String, dynamic>) return filter;
+      if (filter is Map) return Map<String, dynamic>.from(filter);
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Persists the feed filter under the `feedFilter` key.
+  Future<void> saveFeedFilter(Map<String, dynamic> filter) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      throw Exception('User not authenticated');
+    }
+    try {
+      await _firestore
+          .collection(_collectionName)
+          .doc(user.uid)
+          .set({'feedFilter': filter}, SetOptions(merge: true));
+    } catch (e) {
+      throw Exception('Failed to save feed filter: $e');
+    }
+  }
+
   /// Update a specific preference
   Future<void> updatePreference(Map<String, dynamic> updates) async {
     final user = FirebaseAuth.instance.currentUser;

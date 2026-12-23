@@ -447,11 +447,6 @@ class TwoFactorAuthCubit extends Cubit<TwoFactorAuthState> {
     return await _service.getStatistics();
   }
 
-  /// Create demo data
-  Future<void> createDemoData() async {
-    await _service.createDemoData();
-  }
-
   // ===========================================================================
   // GETTERS
   // ===========================================================================

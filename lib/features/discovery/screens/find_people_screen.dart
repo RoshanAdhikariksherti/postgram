@@ -26,6 +26,7 @@ class _FindPeopleScreenState extends ConsumerState<FindPeopleScreen> {
   final TextEditingController _searchController = TextEditingController();
   final Map<String, bool> _followOverrides = {};
   final Set<String> _pending = {};
+  final Set<String> _requested = {};
   String _query = '';
 
   @override
@@ -39,21 +40,32 @@ class _FindPeopleScreenState extends ConsumerState<FindPeopleScreen> {
     bool wasFollowing,
   ) async {
     if (_pending.contains(user.id)) return;
-    setState(() {
-      _pending.add(user.id);
-      _followOverrides[user.id] = !wasFollowing;
-    });
+    setState(() => _pending.add(user.id));
     try {
-      final repository = ref.read(discoveryRepositoryProvider);
+      final notifier = ref.read(followUserProvider.notifier);
       if (wasFollowing) {
-        await repository.unfollowUser(user.id);
+        await notifier.unfollowUser(user.id);
+        if (mounted) setState(() => _followOverrides[user.id] = false);
       } else {
-        await repository.followUser(user.id);
+        final outcome = await notifier.followUser(user.id);
+        if (!mounted) return;
+        if (outcome == FollowOutcome.requested) {
+          _followOverrides.remove(user.id);
+          _requested.add(user.id);
+          setState(() {});
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Follow request sent')),
+          );
+        } else {
+          _requested.remove(user.id);
+          setState(() => _followOverrides[user.id] = true);
+        }
       }
     } catch (error) {
       if (!mounted) return;
       setState(() {
-        _followOverrides[user.id] = wasFollowing;
+        _followOverrides.remove(user.id);
+        _requested.remove(user.id);
       });
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Could not update follow right now')),
@@ -63,10 +75,34 @@ class _FindPeopleScreenState extends ConsumerState<FindPeopleScreen> {
     }
   }
 
+  Future<void> _cancel(String uid) async {
+    if (_pending.contains(uid)) return;
+    setState(() => _pending.add(uid));
+    try {
+      await ref.read(followUserProvider.notifier).cancelFollowRequest(uid);
+      if (!mounted) return;
+      setState(() => _requested.remove(uid));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Follow request cancelled')),
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not cancel request')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _pending.remove(uid));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final followingUids =
         ref.watch(followingUidsProvider).valueOrNull ?? const <String>{};
+    final sentRequests =
+        ref.watch(sentFollowRequestsProvider).valueOrNull ??
+        const <String>{};
     final peopleAsync = _query.trim().isEmpty
         ? ref.watch(userSuggestionsProvider)
         : ref.watch(searchUserSuggestionsProvider(_query.trim()));
@@ -189,6 +225,8 @@ class _FindPeopleScreenState extends ConsumerState<FindPeopleScreen> {
                         user,
                         _followOverrides[user.id] ??
                             followingUids.contains(user.id),
+                        _requested.contains(user.id) ||
+                            sentRequests.contains(user.id),
                       );
                     },
                   );
@@ -201,7 +239,11 @@ class _FindPeopleScreenState extends ConsumerState<FindPeopleScreen> {
     );
   }
 
-  Widget _personTile(UserSuggestionModel user, bool following) {
+  Widget _personTile(
+    UserSuggestionModel user,
+    bool following,
+    bool requested,
+  ) {
     final pending = _pending.contains(user.id);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 10),
@@ -262,12 +304,24 @@ class _FindPeopleScreenState extends ConsumerState<FindPeopleScreen> {
                     ],
                   ),
                   const SizedBox(height: 3),
-                  Text(
-                    '${user.connectionCount} followers',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 11.5, color: _sub),
-                  ),
+                  if (user.matchReasonLabel != null)
+                    Text(
+                      user.matchReasonLabel!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: _violet,
+                      ),
+                    )
+                  else
+                    Text(
+                      '${user.connectionCount} followers',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11.5, color: _sub),
+                    ),
                 ],
               ),
             ),
@@ -275,11 +329,13 @@ class _FindPeopleScreenState extends ConsumerState<FindPeopleScreen> {
           const SizedBox(width: 10),
           SizedBox(
             height: 32,
-            child: following
+            child: (following || requested)
                 ? OutlinedButton(
                     onPressed: pending
                         ? null
-                        : () => _toggleFollow(user, following),
+                        : () => requested
+                              ? _cancel(user.id)
+                              : _toggleFollow(user, following),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: _ink,
                       side: const BorderSide(color: _line),
@@ -288,9 +344,9 @@ class _FindPeopleScreenState extends ConsumerState<FindPeopleScreen> {
                         borderRadius: BorderRadius.circular(9),
                       ),
                     ),
-                    child: const Text(
-                      'Following',
-                      style: TextStyle(
+                    child: Text(
+                      requested ? 'Requested' : 'Following',
+                      style: const TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
                       ),

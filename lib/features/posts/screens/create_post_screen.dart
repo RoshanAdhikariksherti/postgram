@@ -6,10 +6,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:postgram/core/services/storage/media_compression_service.dart';
+import 'package:postgram/core/widgets/media_size_guard.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 import 'package:postgram/features/drafts/models/draft_model.dart';
 import 'package:postgram/features/drafts/repositories/draft_repository.dart';
-import 'package:postgram/features/feed/providers/feed_provider.dart';
 import 'package:postgram/features/posts/models/composer_state.dart';
 import 'package:postgram/features/posts/repositories/post_repository.dart';
 import 'package:postgram/features/posts/screens/audience_selection_screen.dart';
@@ -32,6 +32,7 @@ class CreatePostScreen extends ConsumerStatefulWidget {
     this.initialVideo,
     this.initialFiles,
     this.initialDraft,
+    this.initialAudience,
   });
 
   final File? initialVideo;
@@ -39,6 +40,9 @@ class CreatePostScreen extends ConsumerStatefulWidget {
 
   /// A draft that is reopened for editing.
   final DraftModel? initialDraft;
+
+  /// Audience pre-selected from the quick create sheet (falls back to public).
+  final AudienceType? initialAudience;
 
   @override
   ConsumerState<CreatePostScreen> createState() => _CreatePostScreenState();
@@ -54,6 +58,10 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
   final List<UserProfile> _taggedPeople = [];
 
   XFile? _videoFile;
+
+  /// A video that was already uploaded to a remote URL (restored from a draft).
+  /// Published without re-uploading via createPost's existingVideoUrl path.
+  String? _remoteVideoUrl;
   Map<String, dynamic>? _location;
   PostPollDraft? _poll;
   AudienceType _audience = AudienceType.public;
@@ -61,6 +69,14 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
   bool _isSensitive = false;
   bool _publishing = false;
   bool _savingDraft = false;
+
+  /// The id of the draft being edited (empty for a brand-new draft), so saving
+  /// updates in place instead of creating a duplicate.
+  String _draftId = '';
+
+  /// Composer signature captured right after restore, used to decide whether
+  /// there is unsaved work to auto-save when the screen is left.
+  String _initialSignature = '';
   bool _captionBold = false;
   bool _captionItalic = false;
   bool _captionUnderline = false;
@@ -76,33 +92,96 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
     if (video != null) {
       _videoFile = XFile(video.path);
     }
+    final initialAudience = widget.initialAudience;
+    if (initialAudience != null) {
+      _audience = initialAudience;
+    }
+    final draft = widget.initialDraft;
+    if (draft != null && draft.id.isNotEmpty) {
+      _draftId = draft.id;
+    }
     _restoreDraft();
   }
 
   /// Puts a saved draft back into the composer.
   void _restoreDraft() {
     final draft = widget.initialDraft;
-    if (draft == null) return;
+    if (draft == null) {
+      _initialSignature = _mediaSignature();
+      return;
+    }
     _captionController.text = draft.content;
     final snapshot = draft.composerSnapshot;
-    if (snapshot != null) {
-      final restored = PostComposerSnapshot.fromMap(snapshot);
-      _remoteMedia.addAll(restored.mediaUrls);
-      _audience = switch (restored.audience) {
-        'followers' => AudienceType.followers,
-        'close_friends' => AudienceType.closeFriends,
-        'only_me' => AudienceType.onlyMe,
-        _ => AudienceType.public,
-      };
-      _scheduledFor = restored.scheduledFor;
-      _isSensitive = restored.isSensitive;
-      _spoilerController.text = restored.spoilerText ?? '';
-      _poll = restored.poll;
-      final location = restored.location;
-      if (location != null && location.isNotEmpty) {
-        _location = {'name': location};
-      }
+    if (snapshot == null) {
+      // Legacy draft without a snapshot: fall back to the top-level fields.
+      _remoteMedia.addAll(draft.mediaUrls);
+      _initialSignature = _mediaSignature();
+      return;
     }
+    final restored = PostComposerSnapshot.fromMap(snapshot);
+    _remoteMedia.addAll(restored.mediaUrls);
+    final videoUrl = restored.videoUrl;
+    if (videoUrl != null && videoUrl.isNotEmpty) {
+      _remoteVideoUrl = videoUrl;
+    }
+    _audience = switch (restored.audience) {
+      'followers' => AudienceType.followers,
+      'close_friends' => AudienceType.closeFriends,
+      'only_me' => AudienceType.onlyMe,
+      _ => AudienceType.public,
+    };
+    _scheduledFor = restored.scheduledFor;
+    _isSensitive = restored.isSensitive;
+    _spoilerController.text = restored.spoilerText ?? '';
+    _poll = restored.poll;
+    final location = restored.location;
+    if (location != null && location.isNotEmpty) {
+      _location = {'name': location};
+    }
+    // Tagged people are stored as uid list; hydrate them back into chips.
+    _restoreTaggedPeople(restored.taggedUserIds);
+  }
+
+  /// Fetches the profiles for the draft's tagged uids and shows them as chips.
+  Future<void> _restoreTaggedPeople(List<String> uids) async {
+    if (uids.isEmpty) {
+      _initialSignature = _mediaSignature();
+      return;
+    }
+    final repo = ref.read(profileRepositoryProvider);
+    final fetched = await Future.wait(
+      uids.map((uid) => repo.getUserProfile(uid)),
+    );
+    if (!mounted) return;
+    setState(() {
+      for (final profile in fetched) {
+        if (profile != null &&
+            profile.uid.isNotEmpty &&
+            _taggedPeople.every((u) => u.uid != profile.uid)) {
+          _taggedPeople.add(profile);
+        }
+      }
+    });
+    _initialSignature = _mediaSignature();
+  }
+
+  /// A stable string describing the current composer contents, used to detect
+  /// unsaved edits for auto-save on exit.
+  String _mediaSignature() {
+    return <String>[
+      _captionController.text,
+      for (final f in _imageFiles) f.path,
+      for (final m in _remoteMedia) m,
+      _videoFile?.path ?? '',
+      _remoteVideoUrl ?? '',
+      _poll?.toMap().toString() ?? '',
+      _location?['name']?.toString() ?? '',
+      _audienceValue,
+      _scheduledFor?.toIso8601String() ?? '',
+      _taggedPeople.map((u) => u.uid).join(','),
+      _isSensitive ? '1' : '0',
+      _spoilerController.text,
+    ].join('|');
   }
 
   @override
@@ -120,6 +199,17 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
     try {
       final picked = await _picker.pickMultiImage();
       if (picked.isEmpty) return;
+      if (!mounted) return;
+      for (final file in picked) {
+        if (rejectOversizedMedia(
+          context,
+          file,
+          maxBytes: MediaSizeLimits.postMaxImageBytes,
+          mediaLabel: 'photo',
+        )) {
+          return;
+        }
+      }
       const compression = MediaCompressionService();
       final compressedFiles = <XFile>[];
       for (final file in picked) {
@@ -143,13 +233,24 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
         source: ImageSource.gallery,
         maxDuration: const Duration(minutes: 5),
       );
-      if (picked == null) return;
+      if (picked == null || !mounted) return;
+      if (rejectOversizedMedia(
+        context,
+        picked,
+        maxBytes: MediaSizeLimits.postMaxVideoBytes,
+        mediaLabel: 'video',
+      )) {
+        return;
+      }
       final result = await const MediaCompressionService().compressVideoFile(
         File(picked.path),
         fileName: picked.name,
       );
       if (!mounted) return;
-      setState(() => _videoFile = XFile(result.tempFilePath ?? picked.path));
+      setState(() {
+        _videoFile = XFile(result.tempFilePath ?? picked.path);
+        _remoteVideoUrl = null;
+      });
     } catch (error) {
       _feedback('Could not open the video library: $error');
     }
@@ -172,7 +273,10 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
   }
 
   void _removeVideo() {
-    setState(() => _videoFile = null);
+    setState(() {
+      _videoFile = null;
+      _remoteVideoUrl = null;
+    });
   }
 
   // ==========================================================================
@@ -401,7 +505,8 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
       _caption.isNotEmpty ||
       _imageFiles.isNotEmpty ||
       _remoteMedia.isNotEmpty ||
-      _videoFile != null;
+      _videoFile != null ||
+      _remoteVideoUrl != null;
 
   // ==========================================================================
   // PUBLISH
@@ -435,10 +540,11 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
               authorUid: user.uid,
               images: _imageFiles,
               video: _videoFile,
+              existingVideoUrl: _videoFile == null ? _remoteVideoUrl : null,
             );
         final payload = _snapshot.copyWith(
           mediaUrls: uploaded.mediaUrls,
-          videoUrl: uploaded.videoUrl,
+          videoUrl: uploaded.videoUrl ?? _remoteVideoUrl,
         );
         await ref
             .read(postRepositoryProvider)
@@ -456,49 +562,49 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
         return;
       }
 
-      final published = await ref
-          .read(postRepositoryProvider)
-          .createPost(
-            authorUid: user.uid,
-            authorUsername: username,
-            authorDisplayName: displayName,
-            authorPhotoUrl: profile?.photoUrl ?? user.photoURL,
-            authorIsVerified: profile?.isVerified ?? false,
-            content: _caption,
-            images: _imageFiles,
-            video: _videoFile,
-            mediaUrls: _remoteMedia,
-            hashtags: _hashtags,
-            mentions: _mentions,
-            taggedUserIds: _taggedPeople.map((user) => user.uid).toList(),
-            taggedUsernames: _taggedPeople
-                .map((user) => user.username)
-                .where((username) => username.isNotEmpty)
-                .toList(),
-            location: _location?['name'] as String?,
-            audience: _audienceValue,
-            isSensitive: _isSensitive,
-            spoilerText: _spoilerController.text.trim().isEmpty
-                ? null
-                : _spoilerController.text.trim(),
-            poll: _poll,
-          );
+      final repository = ref.read(postRepositoryProvider);
+      final restoredDraft = widget.initialDraft;
+
+      // The real publishing happens inside the publishing screen so its
+      // progress UI is driven by the actual upload events.
+      Future<PostModel> publishJob(void Function(double) onProgress) async {
+        final post = await repository.createPost(
+          authorUid: user.uid,
+          authorUsername: username,
+          authorDisplayName: displayName,
+          authorPhotoUrl: profile?.photoUrl ?? user.photoURL,
+          authorIsVerified: profile?.isVerified ?? false,
+          content: _caption,
+          images: _imageFiles,
+          video: _videoFile,
+          videoUrl: _videoFile == null ? _remoteVideoUrl : null,
+          mediaUrls: _remoteMedia,
+          hashtags: _hashtags,
+          mentions: _mentions,
+          taggedUserIds: _taggedPeople.map((user) => user.uid).toList(),
+          taggedUsernames: _taggedPeople
+              .map((user) => user.username)
+              .where((username) => username.isNotEmpty)
+              .toList(),
+          location: _location?['name'] as String?,
+          audience: _audienceValue,
+          isSensitive: _isSensitive,
+          spoilerText: _spoilerController.text.trim().isEmpty
+              ? null
+              : _spoilerController.text.trim(),
+          poll: _poll,
+          onProgress: onProgress,
+        );
+        if (restoredDraft != null && restoredDraft.id.isNotEmpty) {
+          await ref
+              .read(draftRepositoryProvider)
+              .deleteDraft(restoredDraft.uid, restoredDraft.id);
+        }
+        return post;
+      }
 
       if (!mounted) return;
-      final restoredDraft = widget.initialDraft;
-      if (restoredDraft != null && restoredDraft.id.isNotEmpty) {
-        await ref
-            .read(draftRepositoryProvider)
-            .deleteDraft(restoredDraft.uid, restoredDraft.id);
-      }
-      if (!mounted) return;
-      // The feed lists posts with a paginated query, so it is refreshed to
-      // show the new post right away.
-      ref.invalidate(latestPostsProvider);
-      ref.invalidate(forYouPostsProvider);
-      ref.invalidate(newPostsCountProvider);
-      // Same success flow as polls: show the published post with its actions.
-      context.pushReplacement('/publish-success', extra: published);
+      context.pushReplacement('/publishing-post', extra: publishJob);
     } catch (error) {
       if (!mounted) return;
       _feedback('Could not publish the post: $error');
@@ -507,11 +613,11 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
     }
   }
 
-  Future<void> _saveDraft() async {
+  Future<void> _saveDraft({bool silent = false}) async {
     if (_savingDraft) return;
     final user = _currentUser();
     if (user == null) {
-      context.go('/login');
+      if (!silent) context.go('/login');
       return;
     }
     setState(() => _savingDraft = true);
@@ -523,40 +629,72 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
             authorUid: user.uid,
             images: _imageFiles,
             video: _videoFile,
+            // Reuse a video that was already uploaded (restored draft) when the
+            // user did not pick a new local one.
+            existingVideoUrl: _videoFile == null ? _remoteVideoUrl : null,
           );
+      final resolvedVideoUrl = uploaded.videoUrl ?? _remoteVideoUrl;
       final snapshot = _snapshot.copyWith(
         mediaUrls: [...uploaded.mediaUrls, ..._remoteMedia],
-        videoUrl: uploaded.videoUrl,
+        videoUrl: resolvedVideoUrl,
       );
       final now = DateTime.now();
-      await ref
-          .read(draftRepositoryProvider)
-          .saveDraft(
-            DraftModel(
-              id: '',
-              uid: user.uid,
-              username:
-                  profile?.username ?? (user.email?.split('@').first ?? 'user'),
-              displayName: profile?.displayName ?? user.displayName ?? 'User',
-              photoUrl: profile?.photoUrl ?? user.photoURL,
-              content: snapshot.content,
-              location: snapshot.location,
-              mediaUrls: snapshot.mediaUrls,
-              hashtags: snapshot.hashtags,
-              mentions: snapshot.mentions,
-              createdAt: now,
-              updatedAt: now,
-              composerSnapshot: snapshot.toMap(),
-            ),
-          );
+      final draft = DraftModel(
+        id: _draftId,
+        uid: user.uid,
+        username:
+            profile?.username ?? (user.email?.split('@').first ?? 'user'),
+        displayName: profile?.displayName ?? user.displayName ?? 'User',
+        photoUrl: profile?.photoUrl ?? user.photoURL,
+        content: snapshot.content,
+        location: snapshot.location,
+        mediaUrls: snapshot.mediaUrls,
+        hashtags: snapshot.hashtags,
+        mentions: snapshot.mentions,
+        createdAt: widget.initialDraft?.createdAt ?? now,
+        updatedAt: now,
+        composerSnapshot: snapshot.toMap(),
+      );
+      final repo = ref.read(draftRepositoryProvider);
+      if (_draftId.isNotEmpty) {
+        final updated = await repo.updateDraft(draft);
+        _draftId = updated.id;
+      } else {
+        final saved = await repo.saveDraft(draft);
+        _draftId = saved.id;
+      }
+      // Mark the composer as saved so leaving does not auto-save again.
+      _initialSignature = _mediaSignature();
       if (!mounted) return;
-      _feedback('Draft saved.');
-      context.pop();
+      if (!silent) {
+        _feedback('Draft saved.');
+        context.pop();
+      }
     } catch (error) {
       if (!mounted) return;
-      _feedback('Could not save the draft: $error');
+      if (!silent) _feedback('Could not save the draft: $error');
     } finally {
       if (mounted) setState(() => _savingDraft = false);
+    }
+  }
+
+  /// Auto-saves unsaved work when the composer is dismissed, so a draft is
+  /// never silently lost. Returns nothing; the pop is handled by PopScope.
+  Future<void> _autoSaveIfDirty() async {
+    if (_publishing || _savingDraft) return;
+    if (!_canPublish) return;
+    if (_mediaSignature() == _initialSignature) return;
+    await _saveDraft(silent: true);
+  }
+
+  /// Back-button handler: persist any unsaved work, then leave.
+  Future<void> _handleExit() async {
+    await _autoSaveIfDirty();
+    if (!mounted) return;
+    if (context.canPop()) {
+      context.pop();
+    } else {
+      context.go('/home');
     }
   }
 
@@ -585,8 +723,7 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
             color: context.palette.textPrimary,
             size: 20,
           ),
-          onPressed: () =>
-              context.canPop() ? context.pop() : context.go('/home'),
+          onPressed: _handleExit,
         ),
         title: Row(
           mainAxisSize: MainAxisSize.min,
@@ -680,7 +817,7 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
             if (_isSensitive) ...[const SizedBox(height: 10), _spoilerField()],
             const SizedBox(height: 16),
             if (totalMedia > 0) _mediaRow(totalMedia),
-            if (_videoFile != null) ...[
+            if (_videoFile != null || _remoteVideoUrl != null) ...[
               const SizedBox(height: 12),
               _videoPreview(),
             ],
@@ -704,12 +841,15 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
             const SizedBox(height: 18),
             Row(
               children: [
-                TextButton.icon(
-                  onPressed: _savingDraft ? null : _saveDraft,
-                  icon: const Icon(Icons.description_outlined, size: 18),
-                  label: Text(_savingDraft ? 'Saving…' : 'Save draft'),
-                  style: TextButton.styleFrom(
-                    foregroundColor: context.palette.brand,
+                Flexible(
+                  child: TextButton.icon(
+                    onPressed: _savingDraft ? null : _saveDraft,
+                    icon: const Icon(Icons.description_outlined, size: 18),
+                    label: Text(_savingDraft ? 'Saving…' : 'Save draft',
+                        overflow: TextOverflow.ellipsis),
+                    style: TextButton.styleFrom(
+                      foregroundColor: context.palette.brand,
+                    ),
                   ),
                 ),
                 const Spacer(),
@@ -718,6 +858,7 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
                     _imageFiles.clear();
                     _remoteMedia.clear();
                     _videoFile = null;
+                    _remoteVideoUrl = null;
                     _captionController.clear();
                     _poll = null;
                     _location = null;
@@ -1165,7 +1306,7 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              _videoFile?.name ?? 'Video attached',
+              _videoFile?.name ?? 'Video (saved)',
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 13,

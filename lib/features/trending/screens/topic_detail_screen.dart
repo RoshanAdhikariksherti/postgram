@@ -7,7 +7,6 @@ import 'package:postgram/features/authentication/repositories/auth_repository.da
 import 'package:postgram/features/hashtags/repositories/hashtag_repository.dart';
 import 'package:postgram/shared/models/post_model.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
-import 'package:postgram/features/authentication/repositories/auth_repository.dart';
 
 /// Realtime-backed hashtag/topic detail. No sample posts or fabricated counts.
 class TopicDetailScreen extends ConsumerStatefulWidget {

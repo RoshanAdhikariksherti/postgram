@@ -1,14 +1,6 @@
-// Call History Feature
+// Legacy call history models preserved for reading users/{uid}/call_history
+// records in CallRepository. The orphaned cubit, repository, and service have
+// been removed; active call history lives in features/calls.
 library call_history;
 
-// Models
 export 'models/models.dart';
-
-// Repositories
-export 'repositories/call_history_repository.dart';
-
-// Services
-export 'services/call_history_service.dart';
-
-// Cubits
-export 'cubits/cubits.dart';

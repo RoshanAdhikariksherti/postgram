@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:postgram/core/debug/debug_showcase_repository.dart';
 import 'splash_screen.dart';
 import 'welcome_screen.dart';
 import 'onboarding_screen_1.dart';
@@ -83,19 +85,68 @@ import 'package:postgram/screens/crosscheck_ui_105.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 
 /// Interactive UI Showcase for Crosscheck images a (1) to a (105)
-class CrosscheckShowcaseScreen extends StatefulWidget {
+class CrosscheckShowcaseScreen extends ConsumerStatefulWidget {
   const CrosscheckShowcaseScreen({super.key});
 
   @override
-  State<CrosscheckShowcaseScreen> createState() =>
+  ConsumerState<CrosscheckShowcaseScreen> createState() =>
       _CrosscheckShowcaseScreenState();
 }
 
-class _CrosscheckShowcaseScreenState extends State<CrosscheckShowcaseScreen> {
+class _CrosscheckShowcaseScreenState
+    extends ConsumerState<CrosscheckShowcaseScreen> {
   int _selectedIndex = 0;
   String _selectedBatch = 'All';
+  String _searchQuery = '';
+  final TextEditingController _searchController = TextEditingController();
 
-  static final List<_ScreenInfo> _screens = [
+  @override
+  void initState() {
+    super.initState();
+    _restoreSavedBatch();
+  }
+
+  Future<void> _restoreSavedBatch() async {
+    final saved = await ref
+        .read(debugShowcaseRepositoryProvider)
+        .getSavedShowcaseBatch();
+    if (mounted && saved.isNotEmpty) {
+      setState(() => _selectedBatch = saved);
+    }
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  List<_ScreenInfo> _buildScreens(DebugDiagnostics? diag) {
+    final sampleMediaUrl = diag?.sampleMedia?.mediaUrl ?? '';
+    final sampleAvatarUrl = diag?.samplePost?.authorPhotoUrl ?? '';
+    final samplePost = diag?.samplePost ??
+        PostModel(
+          id: 'p_preview',
+          authorUid: diag?.uid ?? '',
+          authorDisplayName: 'Postgram Creator',
+          authorUsername: 'postgram_user',
+          authorPhotoUrl: sampleAvatarUrl,
+          content: 'Live post preview',
+          createdAt: DateTime.now(),
+          likesCount: 0,
+          commentsCount: 0,
+        );
+    final sampleMedia = diag?.sampleMedia ??
+        MediaItem(
+          id: 'item1',
+          userId: diag?.uid ?? '',
+          username: samplePost.authorUsername,
+          mediaUrl: sampleMediaUrl,
+          type: MediaType.image,
+          createdAt: DateTime.now(),
+          updatedAt: DateTime.now(),
+        );
+    return [
     // --- Batch 1-20 ---
     const _ScreenInfo(
       id: 'a (1)',
@@ -535,30 +586,18 @@ class _CrosscheckShowcaseScreenState extends State<CrosscheckShowcaseScreen> {
       title: 'Media Viewer Lightbox',
       description: 'Full-screen media viewer with photo/video controls',
       route: '/media-viewer',
-      widget: MediaViewerScreen(
-        mediaItem: MediaItem(
-          id: 'item1',
-          userId: 'u1',
-          username: 'sarah_wilson',
-          mediaUrl:
-              'https://images.unsplash.com/photo-1506744038136-46273834b3fb?w=800',
-          type: MediaType.image,
-          createdAt: DateTime.fromMillisecondsSinceEpoch(1600000000000),
-          updatedAt: DateTime.fromMillisecondsSinceEpoch(1600000000000),
-        ),
-      ),
+      widget: MediaViewerScreen(mediaItem: sampleMedia),
     ),
-    const _ScreenInfo(
+    _ScreenInfo(
       id: 'a (73)',
       batch: '71-80',
       title: 'Avatar Lightbox',
       description: 'Full-screen profile photo zoom lightbox',
       route: '/avatar-lightbox',
       widget: AvatarLightboxScreen(
-        imageUrl:
-            'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500',
-        userName: 'Sarah Wilson',
-        userHandle: 'sarah_wilson',
+        imageUrl: sampleAvatarUrl,
+        userName: samplePost.authorDisplayName,
+        userHandle: samplePost.authorUsername,
       ),
     ),
     const _ScreenInfo(
@@ -594,15 +633,13 @@ class _CrosscheckShowcaseScreenState extends State<CrosscheckShowcaseScreen> {
       route: '/profile',
       widget: ProfileScreen(uid: 'u1'),
     ),
-    const _ScreenInfo(
+    _ScreenInfo(
       id: 'a (78)',
       batch: '71-80',
       title: 'Photo Editor',
       description: 'Filters, brightness, contrast, and crop tools for photos',
       route: '/photo-editor',
-      widget: PhotoEditorScreen(
-          imageUrl:
-              'https://images.unsplash.com/photo-1506744038136-46273834b3fb?w=800'),
+      widget: PhotoEditorScreen(imageUrl: sampleMediaUrl),
     ),
     const _ScreenInfo(
       id: 'a (79)',
@@ -618,20 +655,7 @@ class _CrosscheckShowcaseScreenState extends State<CrosscheckShowcaseScreen> {
       title: 'Publish Success',
       description: 'Confirmation screen after post is published',
       route: '/publish-success',
-      widget: PublishSuccessScreen(
-        post: PostModel(
-          id: 'p_success',
-          authorUid: 'u1',
-          authorDisplayName: 'Sarah Wilson',
-          authorUsername: 'sarah_wilson',
-          authorPhotoUrl:
-              'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
-          content: 'Excited to publish this update!',
-          createdAt: DateTime.fromMillisecondsSinceEpoch(1600000000000),
-          likesCount: 12,
-          commentsCount: 3,
-        ),
-      ),
+      widget: PublishSuccessScreen(post: samplePost),
     ),
 
     // --- Batch 81-90 ---
@@ -846,16 +870,26 @@ class _CrosscheckShowcaseScreenState extends State<CrosscheckShowcaseScreen> {
       route: '/add-location-picker',
       widget: CrosscheckUI105(),
     ),
-  ];
+    ];
+  }
 
   @override
   Widget build(BuildContext context) {
-    final filtered = _selectedBatch == 'All'
-        ? _screens
-        : _screens.where((s) => s.batch == _selectedBatch).toList();
+    final diag = ref.watch(debugDiagnosticsProvider).valueOrNull;
+    final screens = _buildScreens(diag);
+    final q = _searchQuery.trim().toLowerCase();
+    final filtered = screens.where((s) {
+      final batchMatch = _selectedBatch == 'All' || s.batch == _selectedBatch;
+      final queryMatch = q.isEmpty ||
+          s.id.toLowerCase().contains(q) ||
+          s.title.toLowerCase().contains(q) ||
+          s.description.toLowerCase().contains(q) ||
+          s.route.toLowerCase().contains(q);
+      return batchMatch && queryMatch;
+    }).toList();
 
     final safeIndex = _selectedIndex < filtered.length ? _selectedIndex : 0;
-    final current = filtered.isNotEmpty ? filtered[safeIndex] : _screens.first;
+    final current = filtered.isNotEmpty ? filtered[safeIndex] : screens.first;
 
     return Scaffold(
       backgroundColor: const Color(0xFFF1F5F9),
@@ -911,6 +945,38 @@ class _CrosscheckShowcaseScreenState extends State<CrosscheckShowcaseScreen> {
       ),
       body: Column(
         children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+            child: TextField(
+              controller: _searchController,
+              onChanged: (v) => setState(() {
+                _searchQuery = v;
+                _selectedIndex = 0;
+              }),
+              decoration: InputDecoration(
+                hintText: 'Search screens by title, ID, or route...',
+                prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                suffixIcon: _searchQuery.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.clear_rounded, size: 18),
+                        onPressed: () {
+                          _searchController.clear();
+                          setState(() {
+                            _searchQuery = '';
+                            _selectedIndex = 0;
+                          });
+                        },
+                      )
+                    : null,
+                isDense: true,
+                filled: true,
+                fillColor: context.palette.surface,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+            ),
+          ),
           // Selector chips for each screen
           Container(
             padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
@@ -998,6 +1064,7 @@ class _CrosscheckShowcaseScreenState extends State<CrosscheckShowcaseScreen> {
             _selectedBatch = label;
             _selectedIndex = 0;
           });
+          ref.read(debugShowcaseRepositoryProvider).saveShowcaseBatch(label);
         }
       },
     );

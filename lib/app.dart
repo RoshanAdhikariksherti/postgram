@@ -5,6 +5,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:postgram/core/network/app_back_button_dispatcher.dart';
 import 'package:postgram/core/network/app_router.dart';
 import 'package:postgram/core/services/permissions/app_permissions_service.dart';
@@ -64,9 +65,38 @@ class _PostgramAppState extends ConsumerState<PostgramApp> {
   late final AppLifecycleListener _lifecycle;
   Timer? _scheduleTimer;
 
+  /// Last route the user was on, persisted so the app can restore the exact
+  /// screen after the OS kills and relaunches the process (no splash reload).
+  static const _lastRouteKey = 'postgram_last_route';
+  String? _lastPersistedRoute;
+
+  void _persistCurrentRoute() {
+    try {
+      final uri =
+          AppRouter.router.routerDelegate.currentConfiguration.uri.toString();
+      final loggedIn = ref.read(authRepositoryProvider).currentUser != null;
+      final publicStart = uri == '/' ||
+          uri.startsWith('/login') ||
+          uri.startsWith('/welcome') ||
+          uri.startsWith('/onboarding');
+      if (!loggedIn || uri.isEmpty || publicStart) return;
+      if (_lastPersistedRoute == uri) return;
+      _lastPersistedRoute = uri;
+      unawaited(() async {
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString(_lastRouteKey, uri);
+        } catch (_) {}
+      }());
+    } catch (_) {
+      // Router not ready yet; the next navigation will persist instead.
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    AppRouter.router.routerDelegate.addListener(_persistCurrentRoute);
     _incomingCalls = IncomingCallService(AppRouter.router)..start();
     _presence = PresenceService(FirebaseFirestore.instance);
     _lifecycle = AppLifecycleListener(
@@ -120,6 +150,7 @@ class _PostgramAppState extends ConsumerState<PostgramApp> {
 
   @override
   void dispose() {
+    AppRouter.router.routerDelegate.removeListener(_persistCurrentRoute);
     _lifecycle.dispose();
     _incomingCalls.dispose();
     _scheduleTimer?.cancel();
@@ -189,6 +220,7 @@ class _PostgramAppState extends ConsumerState<PostgramApp> {
 
     return MaterialApp.router(
       title: 'Postgram',
+      restorationScopeId: 'postgram_root',
       debugShowCheckedModeBanner: false,
       routeInformationProvider: AppRouter.router.routeInformationProvider,
       routeInformationParser: AppRouter.router.routeInformationParser,

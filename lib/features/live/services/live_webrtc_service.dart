@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:postgram/core/config/app_constants.dart';
 import 'package:postgram/features/voice_calling/services/signaling_client.dart';
@@ -46,6 +47,12 @@ class LiveWebRTCService {
   /// Viewer side: the single peer connected to the host.
   RTCPeerConnection? _hostPeer;
   bool _hostRemoteSet = false;
+
+  /// Viewer side media gating: a remote track has been negotiated AND the peer
+  /// connection actually carries media. `remoteReady` is only emitted once both
+  /// are true, so the viewer never shows a blank frame as "connected".
+  bool _remoteTrackArrived = false;
+  bool _peerConnected = false;
 
   /// ICE that arrived before its peer existed or before the remote description
   /// was applied.
@@ -142,8 +149,12 @@ class LiveWebRTCService {
 
     MediaStream? media;
     final facingMode = isFrontCamera ? 'user' : 'environment';
-    try {
-      media = await navigator.mediaDevices.getUserMedia({
+    // Mobile cameras are often still releasing the preview stream when the
+    // broadcast starts, so a single getUserMedia call can fail even with
+    // permission granted. Retry with a delay and progressively looser video
+    // constraints. A camera live never silently degrades to audio-only.
+    final attempts = <Map<String, dynamic>>[
+      {
         'audio': true,
         'video': withCamera
             ? {
@@ -153,31 +164,45 @@ class LiveWebRTCService {
                 'frameRate': {'ideal': 30},
               }
             : false,
-      });
-    } catch (error) {
-      if (!withCamera) {
-        try {
-          media = await navigator.mediaDevices.getUserMedia({
-            'audio': true,
-            'video': false,
-          });
-        } catch (_) {
-          media = null;
-        }
-      } else {
-        // Retry with the same camera direction but without resolution hints.
-        // Do not silently turn a camera live into an audio-only broadcast.
-        try {
-          media = await navigator.mediaDevices.getUserMedia({
-            'audio': true,
-            'video': {'facingMode': facingMode},
-          });
-        } catch (_) {
-          throw StateError(
-            'Could not open the ${isFrontCamera ? 'front' : 'back'} camera: $error',
-          );
+      },
+      if (withCamera)
+        {
+          'audio': true,
+          'video': {'facingMode': facingMode},
+        },
+      if (withCamera)
+        {
+          'audio': true,
+          'video': true,
+        },
+    ];
+    Object? lastError;
+    for (var i = 0; i < attempts.length; i++) {
+      try {
+        media = await navigator.mediaDevices.getUserMedia(attempts[i]);
+        break;
+      } catch (error) {
+        lastError = error;
+        if (i < attempts.length - 1) {
+          await Future<void>.delayed(Duration(milliseconds: 350 * (i + 1)));
         }
       }
+    }
+    if (media == null) {
+      throw StateError(
+        withCamera
+            ? 'Could not open the ${isFrontCamera ? 'front' : 'back'} camera: $lastError'
+            : 'Could not open the microphone: $lastError',
+      );
+    }
+    if (withCamera && media.getVideoTracks().isEmpty) {
+      for (final track in media.getTracks()) {
+        track.stop();
+      }
+      await media.dispose();
+      throw StateError(
+        'The camera returned no video track. Close other apps using the camera and retry.',
+      );
     }
 
     _localStream = media;
@@ -205,6 +230,8 @@ class LiveWebRTCService {
     _usingFirestoreSignaling = !socketReady;
 
     remoteRenderer.srcObject = null;
+    _remoteTrackArrived = false;
+    _peerConnected = false;
     _isHost = false;
     _closed = false;
     _streamId = streamId;
@@ -362,12 +389,16 @@ class LiveWebRTCService {
     final sessionId = DateTime.now().microsecondsSinceEpoch.toString();
     _activeViewerSessionId = sessionId;
     try {
-      await peerDoc.set({
-        'viewerUid': viewerUid,
-        'sessionId': sessionId,
-        'status': 'waiting',
-        'createdAt': FieldValue.serverTimestamp(),
-      });
+      // Bounded: this write starts the viewer session; if it hangs it would
+      // block the serialized session queue and the viewer UI forever.
+      await peerDoc
+          .set({
+            'viewerUid': viewerUid,
+            'sessionId': sessionId,
+            'status': 'waiting',
+            'createdAt': FieldValue.serverTimestamp(),
+          })
+          .timeout(const Duration(seconds: 10));
     } catch (_) {
       if (!_closed) {
         _errorController.add('Live video is unavailable right now.');
@@ -423,6 +454,7 @@ class LiveWebRTCService {
     });
     _hostPeer = pc;
     _attachRemotePeerMedia(pc);
+    _wireHostPeerState(pc);
 
     try {
       await pc.setRemoteDescription(
@@ -581,6 +613,7 @@ class LiveWebRTCService {
     });
     _hostPeer = pc;
     _attachRemotePeerMedia(pc);
+    _wireHostPeerState(pc);
     try {
       await pc.setRemoteDescription(
         RTCSessionDescription(sdp['sdp'] as String, sdp['type'] as String),
@@ -638,10 +671,16 @@ class LiveWebRTCService {
   Future<RTCPeerConnection> _newPeer(
     void Function(RTCIceCandidate) onLocalIce,
   ) async {
-    final pc = await createPeerConnection({
-      'iceServers': AppConstants.defaultIceServers,
+    final iceServers = AppConstants.defaultIceServers;
+    final config = {
+      'iceServers': iceServers,
       'sdpSemantics': 'unified-plan',
-    });
+    };
+    debugPrint(
+      'Live WebRTC: creating peer with ${iceServers.length} ICE '
+      'servers (STUN + TURN fallback for cellular NAT)',
+    );
+    final pc = await createPeerConnection(config);
     pc.onIceCandidate = onLocalIce;
     return pc;
   }
@@ -658,21 +697,64 @@ class LiveWebRTCService {
   void _attachRemotePeerMedia(RTCPeerConnection pc) {
     pc.onAddStream = (stream) {
       if (_closed) return;
+      debugPrint('Live viewer: onAddStream received');
       remoteRenderer.srcObject = stream;
-      _remoteReadyController.add(null);
+      _remoteTrackArrived = true;
+      _maybeSignalRemoteReady();
     };
     pc.onTrack = (event) async {
       if (_closed) return;
+      debugPrint(
+        'Live viewer: onTrack kind=${event.track.kind} muted=${event.track.muted}',
+      );
       if (event.streams.isNotEmpty) {
         remoteRenderer.srcObject = event.streams.first;
-        _remoteReadyController.add(null);
+        _remoteTrackArrived = true;
+        _maybeSignalRemoteReady();
         return;
       }
       var stream = remoteRenderer.srcObject;
       stream ??= await createLocalMediaStream('live_remote');
       await stream.addTrack(event.track);
       remoteRenderer.srcObject = stream;
+      _remoteTrackArrived = true;
+      _maybeSignalRemoteReady();
+    };
+  }
+
+  /// Emits `remoteReady` only once a track is negotiated AND the peer is
+  /// actually connected, so the viewer UI does not hide the loading state on a
+  /// still-empty frame.
+  void _maybeSignalRemoteReady() {
+    if (_remoteTrackArrived && _peerConnected) {
       _remoteReadyController.add(null);
+    }
+  }
+
+  /// Wires connection/ICE state for the viewer→host peer so that media is only
+  /// marked ready when it truly flows, and failures surface as an error.
+  void _wireHostPeerState(RTCPeerConnection pc) {
+    pc.onConnectionState = (state) {
+      if (_closed || _isHost) return;
+      debugPrint('Live viewer connection state: $state');
+      if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+        _peerConnected = true;
+        _maybeSignalRemoteReady();
+      } else if (state ==
+          RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
+        _errorController.add(
+          'Could not load the live video (connection failed). Tap Reconnect.',
+        );
+      }
+    };
+    pc.onIceConnectionState = (state) {
+      if (_closed || _isHost) return;
+      debugPrint('Live viewer ICE state: $state');
+      if (state == RTCIceConnectionState.RTCIceConnectionStateFailed) {
+        _errorController.add(
+          'Could not load the live video (network blocked). Tap Reconnect.',
+        );
+      }
     };
   }
 
@@ -691,7 +773,9 @@ class LiveWebRTCService {
     if (!preserveSession) _fsViewerSessions.remove(viewerUid);
     if (pc != null) {
       try {
-        await pc.close();
+        // pc.close() can hang on some platforms; never let it block the
+        // serialized session queue (would freeze every future watch()).
+        await pc.close().timeout(const Duration(seconds: 5));
       } catch (_) {}
     }
   }
@@ -700,10 +784,13 @@ class LiveWebRTCService {
     final pc = _hostPeer;
     _hostPeer = null;
     _hostRemoteSet = false;
+    _remoteTrackArrived = false;
+    _peerConnected = false;
     _pendingIce.remove(_viewerKey);
     if (pc != null) {
       try {
-        await pc.close();
+        // See _closeViewerPeer: bounded so the session queue can never hang.
+        await pc.close().timeout(const Duration(seconds: 5));
       } catch (_) {}
     }
   }
@@ -741,7 +828,12 @@ class LiveWebRTCService {
       final uid = FirebaseAuth.instance.currentUser?.uid;
       if (uid != null && uid.isNotEmpty) {
         try {
-          await _rtcPeersRef(id).doc(uid).delete();
+          // Bounded: a hanging Firestore delete would block the serialized
+          // session queue and every later watch()/leaveStream() forever.
+          await _rtcPeersRef(id)
+              .doc(uid)
+              .delete()
+              .timeout(const Duration(seconds: 5));
         } catch (_) {
           // A new session uses a fresh offer and will surface any rules error.
         }
@@ -776,7 +868,13 @@ class LiveWebRTCService {
 
   Future<void> endBroadcast() => _serializeSessionOperation(_teardownSession);
 
-  Future<void> leaveStream() => _serializeSessionOperation(_teardownSession);
+  Future<void> leaveStream({String? streamId}) =>
+      _serializeSessionOperation(() async {
+        // Ignore stale dispose calls from a previous PageView page after
+        // switching to a newer stream.
+        if (streamId != null && _streamId != streamId) return;
+        await _teardownSession();
+      });
 
   Future<void> dispose() => _serializeSessionOperation(() async {
     await _teardownSession();

@@ -123,7 +123,7 @@ class _HomeTrendingSectionState extends ConsumerState<HomeTrendingSection> {
               ),
             ),
           SizedBox(
-            height: 116,
+            height: 130,
             child: topicsAsync.when(
               loading: () => const _TrendingSkeletonRow(),
               error: (_, __) => _TrendingError(
@@ -216,7 +216,11 @@ class _TrendingCard extends StatelessWidget {
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    // Shrink-wrap and top-align instead of spaceBetween in a
+                    // fixed-height box: the old max + spaceBetween forced the
+                    // column to fill the rail, so a taller rendered block
+                    // (large system font scale) overflowed on the bottom.
+                    mainAxisSize: MainAxisSize.min,
                     children: [
                       Row(
                         children: [
@@ -248,48 +252,61 @@ class _TrendingCard extends StatelessWidget {
                           ),
                         ],
                       ),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            topic.hashtag,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              color: palette.textPrimary,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            topic.description,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: palette.textMuted,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Row(
-                            children: [
-                              Icon(
-                                Icons.mode_comment_outlined,
-                                size: 11,
-                                color: palette.textMuted,
+                      const SizedBox(height: 6),
+                      // Flexible so the text block takes only the leftover
+                      // height and the description can ellipsize instead of
+                      // pushing the card past the rail.
+                      Flexible(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              topic.hashtag,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                color: palette.textPrimary,
+                                fontWeight: FontWeight.w800,
                               ),
-                              const SizedBox(width: 3),
-                              Text(
-                                '${_formatCount(topic.postCount)} posts',
+                            ),
+                            const SizedBox(height: 2),
+                            Flexible(
+                              child: Text(
+                                topic.description,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: theme.textTheme.labelSmall?.copyWith(
-                                  color: context.palette.brand,
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 10.5,
+                                  color: palette.textMuted,
+                                  fontWeight: FontWeight.w500,
                                 ),
                               ),
-                            ],
-                          ),
-                        ],
+                            ),
+                            const SizedBox(height: 6),
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.mode_comment_outlined,
+                                  size: 11,
+                                  color: palette.textMuted,
+                                ),
+                                const SizedBox(width: 3),
+                                Flexible(
+                                  child: Text(
+                                    '${_formatCount(topic.postCount)} posts',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: context.palette.brand,
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 10.5,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
                     ],
                   ),

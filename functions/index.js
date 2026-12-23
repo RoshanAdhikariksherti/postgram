@@ -968,3 +968,6 @@ exports.publishDueScheduledPosts = functions.pubsub
 
 // Email verification OTP (see emailVerification.js)
 Object.assign(exports, require('./emailVerification'));
+
+// Live streaming trusted gift & viewer presence functions (see liveStreaming.js)
+Object.assign(exports, require('./liveStreaming'));

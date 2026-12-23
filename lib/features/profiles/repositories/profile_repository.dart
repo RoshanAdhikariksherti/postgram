@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:postgram/core/services/storage/cloudinary_admin_client.dart';
 import 'package:postgram/core/services/storage/media_compression_service.dart';
 import 'package:postgram/core/services/storage/media_storage_service.dart';
@@ -140,6 +141,67 @@ class ProfileRepository {
         transaction.update(userDoc, updates);
       }
     });
+
+    // Seed any profile fields the document is still missing (counters,
+    // createdAt) from the authoritative subcollections so the account card and
+    // profile always reflect real data even when the document was first
+    // created by a partial (presence/interests) write.
+    await ensureProfileIntegrity(uid);
+  }
+
+  /// Idempotently repairs a user document that is missing denormalized
+  /// counters or timestamps, deriving the values from the real subcollections.
+  ///
+  /// Only fields that are absent are written, so a correctly maintained
+  /// counter (kept live by follow/post actions) is never clobbered.
+  Future<void> ensureProfileIntegrity(String uid) async {
+    if (uid.isEmpty) return;
+    final userDoc = _firestore.collection(AppConstants.usersCollection).doc(uid);
+    final snapshot = await userDoc.get();
+    if (!snapshot.exists) return;
+    final data = snapshot.data() ?? <String, dynamic>{};
+
+    final patch = <String, dynamic>{};
+
+    Future<int> subCollectionCount(String collection) async {
+      try {
+        final agg = await userDoc.collection(collection).count().get();
+        return agg.count ?? 0;
+      } catch (_) {
+        final s = await userDoc.collection(collection).get();
+        return s.docs.length;
+      }
+    }
+
+    if (data['followingCount'] is! int) {
+      patch['followingCount'] = await subCollectionCount('following');
+    }
+    if (data['followersCount'] is! int) {
+      patch['followersCount'] = await subCollectionCount('followers');
+    }
+    if (data['postsCount'] is! int) {
+      try {
+        final agg = await _firestore
+            .collection('posts')
+            .where('authorUid', isEqualTo: uid)
+            .count()
+            .get();
+        patch['postsCount'] = agg.count ?? 0;
+      } catch (_) {
+        final s = await _firestore
+            .collection('posts')
+            .where('authorUid', isEqualTo: uid)
+            .get();
+        patch['postsCount'] = s.docs.length;
+      }
+    }
+    if (data['createdAt'] == null) {
+      patch['createdAt'] = FieldValue.serverTimestamp();
+    }
+
+    if (patch.isNotEmpty) {
+      await userDoc.set(patch, SetOptions(merge: true));
+    }
   }
 
   Future<void> updateOnboardingDisplayName({
@@ -258,29 +320,33 @@ class ProfileRepository {
     return !doc.exists || (uid != null && doc.data()?['uid'] == uid);
   }
 
+  /// Renames the current user's handle.
+  ///
+  /// The deployed Firestore rules only allow *creating* a `usernames`
+  /// reservation, never deleting one, so the old reservation is intentionally
+  /// left in place — the same behaviour as [saveOnboardingProfile]. Issuing a
+  /// `delete` here would abort the whole transaction with permission-denied and
+  /// the rename would silently fail, which is exactly why the old handle is not
+  /// removed.
   Future<void> updateUsername({
     required String uid,
-    required String oldUsername,
     required String newUsername,
   }) async {
-    final newUsernameLower = newUsername.toLowerCase();
     final newUsernameDoc = _firestore
         .collection('usernames')
-        .doc(newUsernameLower);
-    final oldUsernameDoc = _firestore
-        .collection('usernames')
-        .doc(oldUsername.toLowerCase());
+        .doc(newUsername.toLowerCase());
     final userDoc = _firestore
         .collection(AppConstants.usersCollection)
         .doc(uid);
 
     await _firestore.runTransaction((transaction) async {
       final snapshot = await transaction.get(newUsernameDoc);
-      if (snapshot.exists) {
-        throw Exception('Username @$newUsername is already taken');
+      if (snapshot.exists && snapshot.data()?['uid'] != uid) {
+        throw UsernameUnavailableException(newUsername);
       }
-      transaction.set(newUsernameDoc, {'uid': uid});
-      transaction.delete(oldUsernameDoc);
+      if (!snapshot.exists) {
+        transaction.set(newUsernameDoc, {'uid': uid});
+      }
       transaction.update(userDoc, {'username': newUsername});
     });
   }
@@ -305,6 +371,29 @@ class ProfileRepository {
         .collection(AppConstants.usersCollection)
         .doc(profile.uid)
         .update(profile.toMap());
+  }
+
+  /// Applies a minimal patch to the user's profile document.
+  ///
+  /// Only the keys present in [fields] are written, so concurrent counters
+  /// (followers / posts) owned by other surfaces are never clobbered.
+  /// A `null` value removes that field from the document via [FieldValue.delete].
+  Future<void> updateProfileFields(
+    String uid,
+    Map<String, Object?> fields,
+  ) async {
+    if (uid.isEmpty) {
+      throw ArgumentError.value(uid, 'uid', 'Must not be empty.');
+    }
+    if (fields.isEmpty) return;
+    final patch = <String, Object?>{
+      for (final entry in fields.entries)
+        entry.key: entry.value ?? FieldValue.delete(),
+    };
+    await _firestore
+        .collection(AppConstants.usersCollection)
+        .doc(uid)
+        .set(patch, SetOptions(merge: true));
   }
 
   Future<void> updateWebsite(String uid, String? website) async {
@@ -475,6 +564,25 @@ class ProfilePostsNotifier
     final page = await ref
         .watch(postRepositoryProvider)
         .getSharedPostsByUserPage(arg, pageSize: pageSize);
+
+    // Surface close-friends / custom posts the signed-in viewer is explicitly
+    // allowed to see, so a close friend sees the author's restricted posts on
+    // their profile (the public page query omits them). For the author's own
+    // profile the page already contains everything, so this is a no-op merge.
+    final viewerUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    if (viewerUid.isNotEmpty && viewerUid != arg) {
+      final allowed = await ref
+          .watch(postRepositoryProvider)
+          .getViewerAllowedPosts(arg, viewerUid);
+      if (allowed.isNotEmpty) {
+        final seen = page.posts.map((p) => p.id).toSet();
+        final merged = [
+          ...page.posts,
+          ...allowed.where((p) => seen.add(p.id)),
+        ]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+        return merged;
+      }
+    }
     _cursor = page.cursor;
     _hasMore = page.hasMore;
     return page.posts;

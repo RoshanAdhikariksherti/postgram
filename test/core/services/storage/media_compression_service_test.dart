@@ -1,9 +1,11 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
+import 'package:image_picker/image_picker.dart';
 import 'package:postgram/core/services/storage/media_compression_service.dart';
 
 void main() {
@@ -91,6 +93,34 @@ void main() {
       expect(MediaSizeLimits.chatMaxImageBytes, equals(5 * 1024 * 1024));
       expect(MediaSizeLimits.chatMaxDocumentBytes, equals(20 * 1024 * 1024));
       expect(MediaSizeLimits.chatMaxVideoBytes, equals(80 * 1024 * 1024));
+    });
+
+    test('MediaSizeGuard.checkFile rejects 9MB XFile avatar and allows <= 8MB', () async {
+      final dir = await Directory.systemTemp.createTemp('postgram_guard_');
+      try {
+        final bigFile = File('${dir.path}/big_avatar.jpg')
+          ..writeAsBytesSync(Uint8List(9 * 1024 * 1024));
+        final smallFile = File('${dir.path}/small_avatar.jpg')
+          ..writeAsBytesSync(Uint8List(8 * 1024 * 1024));
+
+        final bigErr = MediaSizeGuard.checkFile(
+          XFile(bigFile.path),
+          maxBytes: MediaSizeLimits.avatarMaxImageBytes,
+          mediaLabel: 'photo',
+        );
+        expect(bigErr, isNotNull);
+        expect(bigErr, contains('8.0 MB or less'));
+        expect(bigErr, contains('9.0 MB'));
+
+        final smallErr = MediaSizeGuard.checkFile(
+          XFile(smallFile.path),
+          maxBytes: MediaSizeLimits.avatarMaxImageBytes,
+          mediaLabel: 'photo',
+        );
+        expect(smallErr, isNull);
+      } finally {
+        await dir.delete(recursive: true);
+      }
     });
   });
 }

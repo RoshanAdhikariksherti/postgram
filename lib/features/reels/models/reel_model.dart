@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:postgram/core/services/storage/media_storage_service.dart';
 
 /// Creator data resolved from the reel author's user document.
 class ReelCreatorModel {
@@ -57,6 +58,11 @@ class ReelModel {
   final int shares;
   final int saves;
 
+  /// Aggregate seconds viewers have watched this reel (incremented by
+  /// `recordWatchTime`). Combined with [views] and [duration] it yields the
+  /// average completion rate — the strongest For You ranking signal.
+  final int watchSeconds;
+
   /// Viewer-specific interaction state. These flags are resolved for the
   /// authenticated user and are not part of the public reel document.
   final bool isLiked;
@@ -70,6 +76,12 @@ class ReelModel {
   final String? location;
   final String? privacySetting; // 'public', 'followers', 'private'
   final String? coverImageUrl;
+
+  /// Reel this one is a duet of (TikTok-style side-by-side reference).
+  final String? duetOfReelId;
+
+  /// Comment this reel is a video reply to, when applicable.
+  final String? replyToCommentId;
 
   ReelModel({
     required this.id,
@@ -90,6 +102,7 @@ class ReelModel {
     this.comments = 0,
     this.shares = 0,
     this.saves = 0,
+    this.watchSeconds = 0,
     this.isLiked = false,
     this.isSaved = false,
     this.isPublic = true,
@@ -101,15 +114,33 @@ class ReelModel {
     this.location,
     this.privacySetting = 'public',
     this.coverImageUrl,
+
+    /// Reel this one is a duet of (TikTok-style side-by-side reference).
+    this.duetOfReelId,
+
+    /// Comment this reel is a video reply to, when applicable.
+    this.replyToCommentId,
   });
+
+  /// Whether this reel renders side-by-side with its source reel.
+  bool get isDuet => (duetOfReelId ?? '').trim().isNotEmpty;
+
+  /// True when [url] already carries a Cloudinary video transformation.
+  static bool _isOptimizedVideoUrl(String? url) =>
+      url != null && url.contains('/video/upload/w_');
 
   // Factory from Firestore
   factory ReelModel.fromFirestore(DocumentSnapshot doc) {
     final data = doc.data() as Map<String, dynamic>;
+    final rawVideoUrl = (data['videoUrl'] ?? '') as String;
     return ReelModel(
       id: doc.id,
       creatorId: data['creatorId'] ?? '',
-      videoUrl: data['videoUrl'] ?? '',
+      // Deliver the Cloudinary 720p derivative so playback starts fast; the
+      // stored document keeps the original upload URL untouched.
+      videoUrl: _isOptimizedVideoUrl(rawVideoUrl)
+          ? rawVideoUrl
+          : MediaStorageService.optimizedVideoUrl(rawVideoUrl),
       thumbnailUrl: data['thumbnailUrl'],
       title: data['title'] ?? '',
       caption: data['caption'] ?? '',
@@ -124,6 +155,7 @@ class ReelModel {
       comments: data['comments'] ?? 0,
       shares: data['shares'] ?? 0,
       saves: data['saves'] ?? 0,
+      watchSeconds: data['watchSeconds'] ?? 0,
       isPublic: data['isPublic'] ?? true,
       allowComments: data['allowComments'] ?? true,
       allowDuet: data['allowDuet'] ?? true,
@@ -133,6 +165,8 @@ class ReelModel {
       location: data['location'],
       privacySetting: data['privacySetting'] ?? 'public',
       coverImageUrl: data['coverImageUrl'],
+      duetOfReelId: data['duetOfReelId'],
+      replyToCommentId: data['replyToCommentId'],
     );
   }
 
@@ -164,6 +198,8 @@ class ReelModel {
       'location': location,
       'privacySetting': privacySetting,
       'coverImageUrl': coverImageUrl,
+      if (duetOfReelId != null) 'duetOfReelId': duetOfReelId,
+      if (replyToCommentId != null) 'replyToCommentId': replyToCommentId,
     };
   }
 
@@ -186,6 +222,7 @@ class ReelModel {
     int? comments,
     int? shares,
     int? saves,
+    int? watchSeconds,
     bool? isLiked,
     bool? isSaved,
     bool? isPublic,
@@ -197,6 +234,8 @@ class ReelModel {
     String? location,
     String? privacySetting,
     String? coverImageUrl,
+    String? duetOfReelId,
+    String? replyToCommentId,
   }) {
     return ReelModel(
       id: id ?? this.id,
@@ -216,6 +255,7 @@ class ReelModel {
       comments: comments ?? this.comments,
       shares: shares ?? this.shares,
       saves: saves ?? this.saves,
+      watchSeconds: watchSeconds ?? this.watchSeconds,
       isLiked: isLiked ?? this.isLiked,
       isSaved: isSaved ?? this.isSaved,
       isPublic: isPublic ?? this.isPublic,
@@ -227,6 +267,8 @@ class ReelModel {
       location: location ?? this.location,
       privacySetting: privacySetting ?? this.privacySetting,
       coverImageUrl: coverImageUrl ?? this.coverImageUrl,
+      duetOfReelId: duetOfReelId ?? this.duetOfReelId,
+      replyToCommentId: replyToCommentId ?? this.replyToCommentId,
     );
   }
 
@@ -256,6 +298,9 @@ class ReelCommentModel {
   final bool isReply;
   final String? parentCommentId;
 
+  /// Reel id when this comment was answered with a video reply.
+  final String? videoReplyReelId;
+
   ReelCommentModel({
     required this.id,
     required this.reelId,
@@ -265,6 +310,7 @@ class ReelCommentModel {
     required this.createdAt,
     this.isReply = false,
     this.parentCommentId,
+    this.videoReplyReelId,
   });
 
   factory ReelCommentModel.fromFirestore(DocumentSnapshot doc) {
@@ -278,6 +324,7 @@ class ReelCommentModel {
       createdAt: (data['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
       isReply: data['isReply'] ?? false,
       parentCommentId: data['parentCommentId'],
+      videoReplyReelId: data['videoReplyReelId'],
     );
   }
 
@@ -290,6 +337,7 @@ class ReelCommentModel {
     DateTime? createdAt,
     bool? isReply,
     String? parentCommentId,
+    String? videoReplyReelId,
   }) {
     return ReelCommentModel(
       id: id ?? this.id,
@@ -300,6 +348,7 @@ class ReelCommentModel {
       createdAt: createdAt ?? this.createdAt,
       isReply: isReply ?? this.isReply,
       parentCommentId: parentCommentId ?? this.parentCommentId,
+      videoReplyReelId: videoReplyReelId ?? this.videoReplyReelId,
     );
   }
 
@@ -312,6 +361,7 @@ class ReelCommentModel {
       'createdAt': Timestamp.fromDate(createdAt),
       'isReply': isReply,
       'parentCommentId': parentCommentId,
+      'videoReplyReelId': videoReplyReelId,
     };
   }
 }

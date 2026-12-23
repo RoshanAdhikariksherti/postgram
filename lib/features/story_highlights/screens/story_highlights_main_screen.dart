@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:postgram/core/design_system/components/postgram_nav_bar.dart' show PostgramNavHost;
 import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -72,8 +71,7 @@ class _StoryHighlightsMainScreenState
                       ? model.title!
                       : (model.category.isEmpty ? 'Highlight' : model.category),
                   coverPhotoUrl: model.coverImageUrl ?? '',
-                  storyCount:
-                      model.storyIds.isEmpty ? 1 : model.storyIds.length,
+                  storyCount: model.storyIds.length,
                 ),
               )
               .toList();
@@ -128,7 +126,7 @@ class _StoryHighlightsMainScreenState
                 child: Text(
                   'Edit',
                   style: AppTextStyles.labelLarge.copyWith(
-                    color: context.palette.textPrimary,
+                    color: context.palette.onBrand,
                     fontWeight: FontWeight.bold,
                   ),
                 ),
@@ -160,9 +158,10 @@ class _StoryHighlightsMainScreenState
                   )
                 : _error != null
                     ? Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(24),
-                          child: Column(
+                        child: SingleChildScrollView(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Text(
@@ -180,12 +179,13 @@ class _StoryHighlightsMainScreenState
                                   });
                                   _loadHighlights();
                                 },
-                                child: const Text('Retry'),
+                                 child: const Text('Retry'),
                               ),
                             ],
                           ),
                         ),
-                      )
+                      ),
+                    )
                     : Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 16),
                         child: GridView.builder(
@@ -210,7 +210,6 @@ class _StoryHighlightsMainScreenState
           ),
         ],
       ),
-      bottomNavigationBar: const PostgramNavHost(activeIndex: 4),
     );
   }
 
@@ -290,37 +289,25 @@ class _StoryHighlightsMainScreenState
             // Title and story count
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Row(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        highlight.name,
-                        style: AppTextStyles.bodySmall.copyWith(
-                          color: context.palette.textPrimary,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 16,
-                        ),
-                      ),
-                      Text(
-                        '${highlight.storyCount} stories',
-                        style: AppTextStyles.caption.copyWith(
-                          color: context.palette.textMuted,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ],
+                  Text(
+                    highlight.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTextStyles.bodySmall.copyWith(
+                      color: context.palette.textPrimary,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                    ),
                   ),
-                  const Spacer(),
-
-                  // Settings icon
-                  IconButton(
-                    icon: Icon(Icons.settings_outlined,
-                        size: 18, color: context.palette.textMuted),
-                    onPressed: () => _showHighlightMenu(context, highlight),
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(),
+                  Text(
+                    '${highlight.storyCount} ${highlight.storyCount == 1 ? 'story' : 'stories'}',
+                    style: AppTextStyles.caption.copyWith(
+                      color: context.palette.textMuted,
+                      fontSize: 12,
+                    ),
                   ),
                 ],
               ),
@@ -367,7 +354,11 @@ class _StoryHighlightsMainScreenState
                           _deleteHighlight(item);
                         },
                       ),
-                      onTap: () => Navigator.of(sheetContext).pop(),
+                      onTap: () async {
+                        Navigator.of(sheetContext).pop();
+                        await context.push('/story-highlights/edit?id=${item.id}');
+                        if (mounted) await _loadHighlights();
+                      },
                     ),
                 ],
               ),
@@ -391,6 +382,16 @@ class _StoryHighlightsMainScreenState
               subtitle: Text('${highlight.storyCount} stories'),
             ),
             ListTile(
+              leading: const Icon(Icons.edit_outlined, size: 20),
+              title: const Text('Edit highlight'),
+              onTap: () async {
+                Navigator.of(sheetContext).pop();
+                await context.push(
+                    '/story-highlights/edit?id=${highlight.id}');
+                if (mounted) await _loadHighlights();
+              },
+            ),
+            ListTile(
               leading: const Icon(Icons.delete_outline_rounded, size: 20),
               title: const Text('Delete highlight'),
               onTap: () {
@@ -409,7 +410,7 @@ class _StoryHighlightsMainScreenState
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Delete highlight?'),
-        content: Text('"${highlight.name}" मेटिनेछ।'),
+        content: Text('"${highlight.name}" will be deleted.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
@@ -436,7 +437,7 @@ class _StoryHighlightsMainScreenState
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Highlight मेट्न सकिएन: $error')),
+        SnackBar(content: Text('Could not delete highlight: $error')),
       );
     }
   }
@@ -455,7 +456,7 @@ class _StoryHighlightsMainScreenState
           color: Colors.transparent,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
-            color: Colors.white.withValues(alpha: 0.2),
+            color: context.palette.border,
             width: 1,
             style: BorderStyle.solid,
           ),
@@ -473,7 +474,7 @@ class _StoryHighlightsMainScreenState
               ),
               child: Icon(
                 Icons.add,
-                color: context.palette.textPrimary,
+                color: context.palette.onBrand,
                 size: 24,
               ),
             ),

@@ -10,6 +10,7 @@ import 'package:postgram/features/bookmarks/repositories/bookmark_repository.dar
 import 'package:postgram/features/comments/providers/comment_controller.dart';
 import 'package:postgram/features/feed/providers/feed_provider.dart';
 import 'package:postgram/features/posts/repositories/post_repository.dart';
+import 'package:postgram/features/followers/repositories/follow_repository.dart';
 import 'package:postgram/features/profiles/repositories/profile_repository.dart';
 import 'package:postgram/shared/models/comment_model.dart';
 import 'package:postgram/features/polls/widgets/post_poll_preview.dart';
@@ -59,6 +60,17 @@ final _postDetailBookmarkProvider = StreamProvider.family<bool, String>((
   final uid = ref.watch(authRepositoryProvider).currentUser?.uid;
   if (uid == null) return Stream<bool>.value(false);
   return ref.watch(bookmarkRepositoryProvider).streamIsBookmarked(uid, postId);
+});
+
+final _postDetailFollowingProvider = StreamProvider.family<bool, String>((
+  ref,
+  targetUid,
+) {
+  final uid = ref.watch(authRepositoryProvider).currentUser?.uid;
+  if (uid == null || targetUid.isEmpty || uid == targetUid) {
+    return Stream<bool>.value(false);
+  }
+  return ref.watch(followRepositoryProvider).isFollowingStream(uid, targetUid);
 });
 
 class _PostDetailViewScreenState extends ConsumerState<PostDetailViewScreen> {
@@ -271,7 +283,15 @@ class _PostDetailViewScreenState extends ConsumerState<PostDetailViewScreen> {
                       ),
                     ),
                   ),
-                  const Icon(Icons.more_horiz, color: Color(0xFF0F172A)),
+                  IconButton(
+                    icon: const Icon(Icons.more_horiz, color: Color(0xFF0F172A)),
+                    onPressed: () {
+                      final post = postAsync?.valueOrNull;
+                      if (post != null) {
+                        context.push('/post-menu-sheet', extra: post);
+                      }
+                    },
+                  ),
                 ],
               ),
             ),
@@ -342,12 +362,15 @@ class _PostDetailViewScreenState extends ConsumerState<PostDetailViewScreen> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text(
-                          'You might also like',
-                          style: TextStyle(
-                            color: Color(0xFF0F172A),
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
+                        const Flexible(
+                          child: Text(
+                            'You might also like',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: Color(0xFF0F172A),
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
                         ),
                         GestureDetector(
@@ -598,34 +621,60 @@ class _PostCard extends ConsumerWidget {
                   ],
                 ),
               ),
-              OutlinedButton(
-                onPressed: () {
-                  ScaffoldMessenger.of(
-                    context,
-                  ).showSnackBar(const SnackBar(content: Text('Following')));
-                },
-                style: OutlinedButton.styleFrom(
-                  side: const BorderSide(color: purplePrimary),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 4,
-                  ),
-                  minimumSize: Size.zero,
+              if (uid != null && uid != post.authorUid)
+                Consumer(
+                  builder: (context, ref, _) {
+                    final isFollowing = ref
+                            .watch(_postDetailFollowingProvider(post.authorUid))
+                            .valueOrNull ??
+                        false;
+                    return OutlinedButton(
+                      onPressed: () async {
+                        final repo = ref.read(followRepositoryProvider);
+                        if (isFollowing) {
+                          await repo.unfollowUser(
+                            currentUid: uid,
+                            targetUid: post.authorUid,
+                          );
+                        } else {
+                          await repo.followUser(
+                            currentUid: uid,
+                            targetUid: post.authorUid,
+                            isTargetPrivate: false,
+                          );
+                        }
+                      },
+                      style: OutlinedButton.styleFrom(
+                        backgroundColor:
+                            isFollowing ? purplePrimary : Colors.transparent,
+                        side: const BorderSide(color: purplePrimary),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 4,
+                        ),
+                        minimumSize: Size.zero,
+                      ),
+                      child: Text(
+                        isFollowing ? 'Following' : 'Follow',
+                        style: TextStyle(
+                          color: isFollowing ? Colors.white : purplePrimary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    );
+                  },
                 ),
-                child: const Text(
-                  'Follow',
-                  style: TextStyle(
-                    color: purplePrimary,
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
               const SizedBox(width: 6),
-              Icon(Icons.more_horiz, color: context.palette.textMuted),
+              IconButton(
+                icon: Icon(Icons.more_horiz, color: context.palette.textMuted),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(),
+                onPressed: () => context.push('/post-menu-sheet', extra: post),
+              ),
             ],
           ),
           const SizedBox(height: 12),

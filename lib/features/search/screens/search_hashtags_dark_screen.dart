@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:postgram/core/design_system/components/postgram_nav_bar.dart';
+import 'package:postgram/features/authentication/repositories/auth_repository.dart';
+import 'package:postgram/features/hashtags/repositories/hashtag_repository.dart';
 import 'package:postgram/features/search/models/search_models.dart';
 import 'package:postgram/features/search/providers/search_provider.dart';
+import 'package:postgram/shared/utils/share_utils.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 
 // ─────────────────────────────────────────────
@@ -32,12 +34,78 @@ class _SearchHashtagsDarkScreenState
     return '$n posts';
   }
 
+  @override
+  void initState() {
+    super.initState();
+    _loadFollowedHashtags();
+  }
+
+  Future<void> _loadFollowedHashtags() async {
+    final uid = ref.read(authRepositoryProvider).currentUser?.uid;
+    if (uid == null) return;
+    final hashtags = ref.read(searchResultsProvider)?.hashtags ?? const [];
+    final repo = ref.read(hashtagRepositoryProvider);
+    final followed = <String>{};
+    for (final h in hashtags) {
+      final clean = h.tag.replaceAll('#', '').toLowerCase();
+      if (await repo.isFollowingHashtag(clean, uid)) {
+        followed.add(clean);
+      }
+    }
+    if (mounted && followed.isNotEmpty) {
+      setState(() => _following.addAll(followed));
+    }
+  }
+
+  Future<void> _toggleFollowTag(String tag) async {
+    final uid = ref.read(authRepositoryProvider).currentUser?.uid;
+    if (uid == null) {
+      context.go('/login');
+      return;
+    }
+    final clean = tag.replaceAll('#', '').toLowerCase();
+    final wasFollowing = _following.contains(clean);
+    setState(() {
+      if (wasFollowing) {
+        _following.remove(clean);
+      } else {
+        _following.add(clean);
+      }
+    });
+    try {
+      final repo = ref.read(hashtagRepositoryProvider);
+      if (wasFollowing) {
+        await repo.unfollowHashtag(clean, uid);
+      } else {
+        await repo.followHashtag(clean, uid);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        if (wasFollowing) {
+          _following.add(clean);
+        } else {
+          _following.remove(clean);
+        }
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not update follow: $e')),
+      );
+    }
+  }
+
   List<PopularHashtag> _visibleHashtags(SearchResults? results) {
     final all = results?.hashtags ?? <PopularHashtag>[];
     final q = widget.query.replaceAll('#', '').toLowerCase();
     final matched =
         all.where((h) => h.tag.toLowerCase().contains(q)).toList();
-    return matched.isNotEmpty ? matched : all;
+    final list = List<PopularHashtag>.from(matched.isNotEmpty ? matched : all);
+    if (_selectedTab == 0) {
+      list.sort((a, b) => b.postCount.compareTo(a.postCount));
+    } else if (_selectedTab == 1) {
+      list.sort((a, b) => a.tag.toLowerCase().compareTo(b.tag.toLowerCase()));
+    }
+    return list;
   }
 
   @override
@@ -53,7 +121,6 @@ class _SearchHashtagsDarkScreenState
 
     return Scaffold(
       backgroundColor: darkBg,
-      bottomNavigationBar: const PostgramNavHost(activeIndex: 1),
       body: CustomScrollView(
         slivers: [
           // Dark Header
@@ -90,16 +157,19 @@ class _SearchHashtagsDarkScreenState
               ),
             ),
             actions: [
-              Container(
-                margin: const EdgeInsets.only(right: 12, top: 10, bottom: 10),
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(color: p.border),
-                  color: p.subtle,
+              GestureDetector(
+                onTap: () => context.go('/search'),
+                child: Container(
+                  margin: const EdgeInsets.only(right: 12, top: 10, bottom: 10),
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(color: p.border),
+                    color: p.subtle,
+                  ),
+                  child: Icon(Icons.tune, color: lightText, size: 18),
                 ),
-                child: Icon(Icons.tune, color: lightText, size: 18),
               ),
             ],
             bottom: PreferredSize(
@@ -169,7 +239,7 @@ class _SearchHashtagsDarkScreenState
                 delegate: SliverChildBuilderDelegate(
                   (context, index) {
                     final tag = hashtags[index].tag;
-                    final isFollowing = _following.contains(tag);
+                    final isFollowing = _following.contains(tag.replaceAll('#', '').toLowerCase());
                     final isTrending = index < 3;
                     final related = hashtags
                         .where((h) => h.tag != tag)
@@ -296,19 +366,15 @@ class _SearchHashtagsDarkScreenState
                                 Column(
                                   crossAxisAlignment: CrossAxisAlignment.end,
                                   children: [
-                                    Icon(Icons.more_horiz,
-                                        color: context.palette.textMuted, size: 18),
+                                    GestureDetector(
+                                      onTap: () => copyShareLink(
+                                          context, '/hashtag/${Uri.encodeComponent(tag)}'),
+                                      child: Icon(Icons.more_horiz,
+                                          color: context.palette.textMuted, size: 18),
+                                    ),
                                     const SizedBox(height: 10),
                                     InkWell(
-                                      onTap: () {
-                                        setState(() {
-                                          if (isFollowing) {
-                                            _following.remove(tag);
-                                          } else {
-                                            _following.add(tag);
-                                          }
-                                        });
-                                      },
+                                      onTap: () => _toggleFollowTag(tag),
                                       borderRadius: BorderRadius.circular(16),
                                       child: Container(
                                         padding: const EdgeInsets.symmetric(

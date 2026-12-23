@@ -48,6 +48,7 @@ class _CreateStoryScreenState extends ConsumerState<CreateStoryScreen> {
   String? _previewError;
   String? _uploadError;
   String _storyAudience = 'everyone';
+  bool _saveToArchive = true;
   StoryQuestionSticker? _questionSticker;
 
   bool get _canPublish =>
@@ -61,6 +62,34 @@ class _CreateStoryScreenState extends ConsumerState<CreateStoryScreen> {
       _mediaType = widget.initialMediaType!;
     }
     _loadStoryAudience();
+    _loadArchivePreference();
+  }
+
+  Future<void> _loadArchivePreference() async {
+    final uid = ref.read(authRepositoryProvider).currentUser?.uid;
+    if (uid == null) return;
+    try {
+      final enabled = await ref
+          .read(storiesRepositoryProvider)
+          .getAutoArchivePreference(uid);
+      if (mounted) setState(() => _saveToArchive = enabled);
+    } catch (_) {
+      // Default to archiving when the preference cannot be read.
+    }
+  }
+
+  Future<void> _toggleSaveToArchive(bool value) async {
+    setState(() => _saveToArchive = value);
+    final uid = ref.read(authRepositoryProvider).currentUser?.uid;
+    if (uid == null) return;
+    try {
+      // Persist so future stories (and the expiry sweep) honour the choice.
+      await ref
+          .read(storiesRepositoryProvider)
+          .setAutoArchivePreference(uid, value);
+    } catch (_) {
+      // The per-story flag still applies to this upload.
+    }
   }
 
   Future<void> _loadStoryAudience() async {
@@ -211,9 +240,18 @@ class _CreateStoryScreenState extends ConsumerState<CreateStoryScreen> {
   }
 
   String? _validatePickedMedia(XFile file, StoryMediaType mediaType) {
+    final isVideo = mediaType == StoryMediaType.video;
+    final sizeError = MediaSizeGuard.checkFile(
+      file,
+      maxBytes: isVideo
+          ? MediaSizeLimits.storyMaxVideoBytes
+          : MediaSizeLimits.postMaxImageBytes,
+      mediaLabel: isVideo ? 'video' : 'photo',
+    );
+    if (sizeError != null) return sizeError;
+
     final mimeType = file.mimeType?.trim().toLowerCase();
     final extension = _fileExtension(file);
-    final isVideo = mediaType == StoryMediaType.video;
 
     if (mimeType != null &&
         mimeType.isNotEmpty &&
@@ -332,6 +370,7 @@ class _CreateStoryScreenState extends ConsumerState<CreateStoryScreen> {
         audience: _storyAudience,
         allowedViewerUids: allowedViewerUids,
         questionSticker: _questionSticker,
+        saveToArchive: _saveToArchive,
         onUploadProgress: (progress) {
           if (!mounted) return;
           setState(() {
@@ -524,6 +563,20 @@ class _CreateStoryScreenState extends ConsumerState<CreateStoryScreen> {
                 onTap: _isLoading ? null : _chooseAudience,
               ),
             ),
+            const SizedBox(height: 10),
+            Card(
+              child: SwitchListTile(
+                secondary: const Icon(Icons.archive_outlined),
+                title: const Text('Save to archive'),
+                subtitle: Text(
+                  _saveToArchive
+                      ? 'Keep this story in your archive after it expires.'
+                      : 'Delete this story when it expires (not archived).',
+                ),
+                value: _saveToArchive,
+                onChanged: _isLoading ? null : _toggleSaveToArchive,
+              ),
+            ),
             if (_isLoading) ...[
               const SizedBox(height: 20),
               Row(
@@ -573,29 +626,32 @@ class _QuestionStickerPreview extends StatelessWidget {
       3 => 22.0,
       _ => 18.0,
     };
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: sticker.backgroundColorValue.withValues(
-          alpha: sticker.style == 3 ? .58 : .9,
-        ),
-        borderRadius: BorderRadius.circular(radius),
-        border: Border.all(color: Colors.white.withValues(alpha: .45)),
-        boxShadow: const [
-          BoxShadow(
-              color: Colors.black38, blurRadius: 12, offset: Offset(0, 5)),
-        ],
-      ),
-      child: Text(
-        sticker.prompt,
-        textAlign: sticker.textAlign,
-        style: TextStyle(
-          color: sticker.textColorValue,
-          fontWeight: FontWeight.w800,
-          fontSize: 18,
-          shadows: [
-            Shadow(color: Colors.black.withValues(alpha: .25), blurRadius: 6),
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: sticker.backgroundColorValue.withValues(
+            alpha: sticker.style == 3 ? .58 : .9,
+          ),
+          borderRadius: BorderRadius.circular(radius),
+          border: Border.all(color: Colors.white.withValues(alpha: .45)),
+          boxShadow: const [
+            BoxShadow(
+                color: Colors.black38, blurRadius: 12, offset: Offset(0, 5)),
           ],
+        ),
+        child: Text(
+          sticker.prompt,
+          textAlign: sticker.textAlign,
+          style: TextStyle(
+            color: sticker.textColorValue,
+            fontWeight: FontWeight.w800,
+            fontSize: 18,
+            shadows: [
+              Shadow(color: Colors.black.withValues(alpha: .25), blurRadius: 6),
+            ],
+          ),
         ),
       ),
     );

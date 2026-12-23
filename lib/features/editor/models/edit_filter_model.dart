@@ -21,58 +21,58 @@ class EditFilter {
     this.adjustments = const {},
   });
 
-  /// Default filters
+  /// Default filters (values on -100..+100 scale for UI sliders & FFmpeg eq)
   static const List<EditFilter> filters = [
     EditFilter(
       id: 'original',
       name: 'Original',
-      thumbnailUrl: 'assets/images/filters/original.png',
+      thumbnailUrl: '',
     ),
     EditFilter(
       id: 'vivid',
       name: 'Vivid',
-      thumbnailUrl: 'assets/images/filters/vivid.png',
+      thumbnailUrl: '',
       adjustments: {
-        'saturation': 1.3,
-        'contrast': 1.1,
+        'saturation': 35,
+        'contrast': 15,
       },
     ),
     EditFilter(
       id: 'warm',
       name: 'Warm',
-      thumbnailUrl: 'assets/images/filters/warm.png',
+      thumbnailUrl: '',
       adjustments: {
-        'warmth': 1.2,
-        'saturation': 1.1,
+        'warmth': 30,
+        'saturation': 15,
       },
     ),
     EditFilter(
       id: 'cool',
       name: 'Cool',
-      thumbnailUrl: 'assets/images/filters/cool.png',
+      thumbnailUrl: '',
       adjustments: {
-        'warmth': 0.8,
-        'contrast': 1.1,
+        'warmth': -30,
+        'contrast': 15,
       },
     ),
     EditFilter(
       id: 'nostalgia',
       name: 'Nostalgia',
-      thumbnailUrl: 'assets/images/filters/nostalgia.png',
+      thumbnailUrl: '',
       adjustments: {
-        'brightness': 1.1,
-        'warmth': 1.3,
-        'saturation': 0.9,
+        'brightness': 10,
+        'warmth': 35,
+        'saturation': -15,
       },
     ),
     EditFilter(
       id: 'drama',
       name: 'Drama',
-      thumbnailUrl: 'assets/images/filters/drama.png',
+      thumbnailUrl: '',
       adjustments: {
-        'contrast': 1.5,
-        'saturation': 1.2,
-        'brightness': 0.9,
+        'contrast': 45,
+        'saturation': 20,
+        'brightness': -10,
       },
     ),
   ];
@@ -121,6 +121,10 @@ class EditToolModel {
         name: 'Saturation',
         icon: Icons.palette_rounded),
     EditToolModel(
+        type: EditTool.warmth,
+        name: 'Warmth',
+        icon: Icons.wb_sunny_outlined),
+    EditToolModel(
         type: EditTool.reset, name: 'Reset', icon: Icons.refresh_rounded),
   ];
 }
@@ -133,6 +137,8 @@ class PhotoAdjustments {
   final double warmth;
   final double? rotation;
   final Rect? cropRect;
+  final String? filterId;
+  final String? editedFilePath;
 
   const PhotoAdjustments({
     this.brightness = 0,
@@ -141,7 +147,18 @@ class PhotoAdjustments {
     this.warmth = 0,
     this.rotation,
     this.cropRect,
+    this.filterId,
+    this.editedFilePath,
   });
+
+  bool get hasEdits =>
+      brightness != 0 ||
+      contrast != 0 ||
+      saturation != 0 ||
+      warmth != 0 ||
+      (rotation != null && rotation != 0) ||
+      cropRect != null ||
+      (filterId != null && filterId != 'original');
 
   PhotoAdjustments copyWith({
     double? brightness,
@@ -150,6 +167,9 @@ class PhotoAdjustments {
     double? warmth,
     double? rotation,
     Rect? cropRect,
+    bool clearCropRect = false,
+    String? filterId,
+    String? editedFilePath,
   }) {
     return PhotoAdjustments(
       brightness: brightness ?? this.brightness,
@@ -157,7 +177,9 @@ class PhotoAdjustments {
       saturation: saturation ?? this.saturation,
       warmth: warmth ?? this.warmth,
       rotation: rotation ?? this.rotation,
-      cropRect: cropRect ?? this.cropRect,
+      cropRect: clearCropRect ? null : (cropRect ?? this.cropRect),
+      filterId: filterId ?? this.filterId,
+      editedFilePath: editedFilePath ?? this.editedFilePath,
     );
   }
 

@@ -43,6 +43,13 @@ import 'package:postgram/features/authentication/screens/forgot_password_screen.
 import 'package:postgram/features/authentication/screens/reset_password_screen.dart';
 import 'package:postgram/features/authentication/screens/phone_auth_screen.dart';
 import 'package:postgram/features/authentication/screens/choose_username_screen.dart';
+import 'package:postgram/features/onboarding/screens/sports_select_screen.dart';
+import 'package:postgram/features/onboarding/screens/roles_select_screen.dart';
+import 'package:postgram/features/authentication/screens/verification_code_screen.dart';
+import 'package:postgram/features/authentication/screens/sms_verify_screen.dart';
+import 'package:postgram/features/authentication/screens/set_new_password_screen.dart';
+import 'package:postgram/features/authentication/screens/setup_profile_screen.dart';
+import 'package:postgram/features/authentication/screens/verify_account_screen.dart';
 import 'package:postgram/features/discovery/screens/find_people_screen.dart';
 import 'package:postgram/features/discovery/screens/contact_matches_screen.dart';
 import 'package:postgram/features/drafts/screens/drafts_screen.dart';
@@ -67,8 +74,17 @@ import 'package:postgram/features/channels/screens/channel_moderation_screens.da
 import 'package:postgram/features/channels/screens/channel_search_screen.dart';
 import 'package:postgram/features/bookmarks/screens/bookmarks_screen.dart';
 import 'package:postgram/features/bookmarks/screens/saved_grid_screen.dart';
+import 'package:postgram/features/bookmarks/screens/saved_reels_screen.dart';
 import 'package:postgram/features/market/screens/market_screen.dart';
+import 'package:postgram/features/shop/screens/create_shop_screen.dart';
+import 'package:postgram/features/shop/screens/shop_buyer_orders_screen.dart';
+import 'package:postgram/features/shop/screens/shop_cart_screen.dart';
+import 'package:postgram/features/shop/screens/shop_dashboard_screen.dart';
+import 'package:postgram/features/shop/screens/shop_home_screen.dart';
+import 'package:postgram/features/shop/screens/shop_product_detail_screen.dart';
+import 'package:postgram/features/shop/screens/shop_profile_screen.dart';
 import 'package:postgram/features/feed/screens/latest_feed_screen.dart';
+import 'package:postgram/features/feed/screens/feed_analytics_screen.dart';
 import 'package:postgram/features/feed/screens/filter/filter_feed_screen.dart';
 import 'package:postgram/features/posts/screens/create_post_screen.dart';
 import 'package:postgram/features/posts/screens/post_detail_screen.dart';
@@ -106,6 +122,10 @@ import 'package:postgram/features/groups/screens/group_members_screens.dart'
     as group_members;
 import 'package:postgram/features/groups/screens/group_media_screens.dart'
     as group_media;
+import 'package:postgram/features/groups/screens/group_invite_members_screen.dart'
+    as group_invite;
+import 'package:postgram/features/groups/screens/group_join_requests_screen.dart'
+    as group_requests;
 import 'package:postgram/features/groups/screens/group_settings_screens.dart'
     as group_settings;
 import 'package:postgram/shared/models/group_model.dart';
@@ -125,6 +145,7 @@ import 'package:postgram/features/stories/screens/question_sticker_screen.dart';
 import 'package:postgram/features/trending/screens/topic_detail_screen.dart';
 import 'package:postgram/features/story_highlights/screens/story_highlights_main_screen.dart'
     show StoryHighlightsMainScreen;
+import 'package:postgram/features/notes/screens/notes_screen.dart';
 import 'package:postgram/features/story_highlights/screens/new_highlight_screen.dart';
 import 'package:postgram/features/notifications/screens/notifications_screen.dart';
 import 'package:postgram/features/profiles/screens/edit_cover_screen.dart';
@@ -139,6 +160,7 @@ import 'package:postgram/features/live/screens/live_stream_viewer_screen.dart';
 import 'package:postgram/features/live/screens/live_streams_screen.dart';
 import 'package:postgram/features/reels/screens/reel_viewer_screen.dart';
 import 'package:postgram/features/reels/screens/reels_feed_screen.dart';
+import 'package:postgram/features/reels/screens/reels_analytics_screen.dart';
 import 'package:postgram/features/hashtags/screens/hashtag_detail_screen.dart';
 import 'package:postgram/features/video_calling/screens/one_to_one_call_screen.dart';
 import 'package:postgram/features/video_calling/screens/new_call_screen.dart';
@@ -190,6 +212,7 @@ import 'package:postgram/features/followers/screens/following_screen.dart';
 import 'package:postgram/features/followers/screens/follow_requests_screen.dart';
 import 'package:postgram/features/two_factor_auth/screens/two_factor_setup_screen.dart';
 import 'package:postgram/features/two_factor_auth/screens/two_factor_verify_screen.dart';
+import 'package:postgram/features/two_factor_auth/screens/two_factor_login_screen.dart';
 import 'package:postgram/features/two_factor_auth/screens/two_factor_backup_codes_screen.dart';
 import 'package:postgram/features/two_factor_auth/screens/two_factor_manage_screen.dart';
 import 'package:postgram/features/two_factor_auth/models/two_factor_auth_model.dart';
@@ -202,9 +225,6 @@ import 'package:postgram/screens/close_friends_screen.dart';
 import 'package:postgram/screens/complete_profile_screen.dart';
 import 'package:postgram/screens/hashtag_suggestions_screen.dart';
 import 'package:postgram/screens/video_creation_screen.dart';
-import 'package:postgram/features/voice_notes/screens/voice_recorder_screen.dart';
-import 'package:postgram/features/voice_notes/screens/voice_note_player_screen.dart';
-import 'package:postgram/features/voice_notes/models/voice_note_model.dart';
 import 'package:postgram/features/story_highlights/screens/story_highlights_screen.dart'
     show StoryHighlightsScreen, StoryHighlightsEditScreen;
 import 'package:postgram/features/story_highlights/screens/story_highlight_viewer_screen.dart'
@@ -281,6 +301,9 @@ class AppRouter {
     '/forgot-password',
     '/reset-password',
     '/verify-email',
+    '/verification-code',
+    '/sms-verify',
+    '/set-new-password',
     '/session-expired',
     '/system',
     '/settings/terms',
@@ -321,6 +344,11 @@ class AppRouter {
         nameExtractor: _analyticsScreenName,
       );
 
+  /// Lets video-playing screens (reels feed, etc.) pause playback when another
+  /// route is pushed on top of them and resume when it pops back.
+  static final RouteObserver<PageRoute<void>> routeObserver =
+      RouteObserver<PageRoute<void>>();
+
   /// GoRouter only fills [RouteSettings.name] for explicitly named routes, so
   /// most pages would report an empty screen name (the Analytics SDK then
   /// logs `Invalid screen name length`). Fall back to the current location so
@@ -339,7 +367,7 @@ class AppRouter {
 
   static final router = GoRouter(
     navigatorKey: _rootNavigatorKey,
-    observers: [analyticsObserver],
+    observers: [analyticsObserver, routeObserver],
     initialLocation: '/',
     errorBuilder: (context, state) =>
         PageNotFoundScreen(location: state.uri.toString()),
@@ -443,6 +471,9 @@ class AppRouter {
           post:
               _typedExtra<PostModel>(state.extra) ??
               _extraValue<PostModel>(state.extra, 'post'),
+          publishJob: state.extra is PublishJob
+              ? state.extra as PublishJob
+              : _extraValue<PublishJob>(state.extra, 'publishJob'),
         ),
       ),
       GoRoute(
@@ -452,11 +483,17 @@ class AppRouter {
       ),
       GoRoute(
         path: '/reply-post',
-        builder: (context, state) => const ReplyPostScreen(),
+        builder: (context, state) => ReplyPostScreen(
+          postId: state.uri.queryParameters['id'],
+          parentCommentId: state.uri.queryParameters['parentCommentId'],
+          replyToUsername: state.uri.queryParameters['replyTo'],
+        ),
       ),
       GoRoute(
         path: '/comments-dark',
-        builder: (context, state) => const CommentsDarkScreen(),
+        builder: (context, state) => CommentsDarkScreen(
+          postId: state.uri.queryParameters['id'],
+        ),
       ),
       GoRoute(
         path: '/post-detail-view',
@@ -470,7 +507,9 @@ class AppRouter {
       ),
       GoRoute(
         path: '/reposts',
-        builder: (context, state) => const RepostsScreen(),
+        builder: (context, state) => RepostsScreen(
+          postId: state.uri.queryParameters['id'] ?? '',
+        ),
       ),
       GoRoute(
         path: '/welcome',
@@ -611,12 +650,6 @@ class AppRouter {
         builder: (context, state) => const SessionExpiredScreen(),
       ),
 
-      // Trending Algorithm Routes
-      GoRoute(
-        path: '/trending',
-        builder: (context, state) => const TrendingTopicsScreen(),
-      ),
-
       // Followers/Following Routes
       GoRoute(
         path: '/profile/:uid/media',
@@ -711,6 +744,10 @@ class AppRouter {
         },
       ),
       GoRoute(
+        path: '/two-factor-challenge',
+        builder: (context, state) => const TwoFactorLoginScreen(),
+      ),
+      GoRoute(
         path: '/settings/two-factor/manage',
         builder: (context, state) => const TwoFactorManageScreen(),
       ),
@@ -751,6 +788,9 @@ class AppRouter {
           musicName: _extraValue<String>(state.extra, 'musicName'),
           musicArtist: _extraValue<String>(state.extra, 'musicArtist'),
           musicUrl: _extraValue<String>(state.extra, 'musicUrl'),
+          duetOfReelId: _extraValue<String>(state.extra, 'duetOfReelId'),
+          replyToCommentId:
+              _extraValue<String>(state.extra, 'replyToCommentId'),
         ),
       ),
 
@@ -808,6 +848,12 @@ class AppRouter {
               musicName: _extraValue<String>(state.extra, 'musicName'),
               musicArtist: _extraValue<String>(state.extra, 'musicArtist'),
               musicUrl: _extraValue<String>(state.extra, 'musicUrl'),
+              duetOfReelId: _extraValue<String>(state.extra, 'duetOfReelId'),
+              duetVideoUrl: _extraValue<String>(state.extra, 'duetVideoUrl'),
+              replyToCommentId:
+                  _extraValue<String>(state.extra, 'replyToCommentId'),
+              replyCommentText:
+                  _extraValue<String>(state.extra, 'replyCommentText'),
             ),
           ),
           GoRoute(
@@ -840,7 +886,8 @@ class AppRouter {
           // doesn't shadow them (streamId='go'/'schedule' PERMISSION_DENIED).
           GoRoute(
             path: '/live/go',
-            builder: (context, state) => const GoLiveScreen(),
+            builder: (context, state) =>
+                GoLiveScreen(streamId: state.uri.queryParameters['streamId']),
           ),
           GoRoute(
             path: '/live/schedule',
@@ -854,7 +901,9 @@ class AppRouter {
               // streamId go and failing with PERMISSION_DENIED.
               switch (state.pathParameters['liveId']) {
                 case 'go':
-                  return const GoLiveScreen();
+                  return GoLiveScreen(
+                    streamId: state.uri.queryParameters['streamId'],
+                  );
                 case 'schedule':
                   return const LiveScheduleScreen();
               }
@@ -865,7 +914,44 @@ class AppRouter {
           ),
           GoRoute(
             path: '/market',
-            builder: (context, state) => const MarketScreen(),
+            builder: (context, state) => MarketScreen(
+              initialMode: state.uri.queryParameters['mode'],
+            ),
+          ),
+          GoRoute(
+            path: '/shops',
+            builder: (context, state) => const ShopHomeScreen(),
+          ),
+          GoRoute(
+            path: '/shops/create',
+            builder: (context, state) => const CreateShopScreen(),
+          ),
+          GoRoute(
+            path: '/shops/cart',
+            builder: (context, state) => const ShopCartScreen(),
+          ),
+          GoRoute(
+            path: '/shops/orders',
+            builder: (context, state) => const ShopBuyerOrdersScreen(),
+          ),
+          GoRoute(
+            path: '/shops/:shopId',
+            builder: (context, state) => ShopProfileScreen(
+              shopId: state.pathParameters['shopId'] ?? '',
+            ),
+          ),
+          GoRoute(
+            path: '/shops/:shopId/dashboard',
+            builder: (context, state) => ShopDashboardScreen(
+              shopId: state.pathParameters['shopId'] ?? '',
+            ),
+          ),
+          GoRoute(
+            path: '/shops/:shopId/products/:productId',
+            builder: (context, state) => ShopProductDetailScreen(
+              shopId: state.pathParameters['shopId'] ?? '',
+              productId: state.pathParameters['productId'] ?? '',
+            ),
           ),
           GoRoute(
             path: '/create-post',
@@ -873,6 +959,7 @@ class AppRouter {
               initialVideo: _extraValue<File>(state.extra, 'video'),
               initialFiles: _extraValue<List<File>>(state.extra, 'files'),
               initialDraft: _typedExtra<DraftModel>(state.extra),
+              initialAudience: _extraValue<AudienceType>(state.extra, 'audience'),
             ),
           ),
           GoRoute(
@@ -989,6 +1076,42 @@ class AppRouter {
             path: '/settings',
             builder: (context, state) => const SettingsScreen(),
           ),
+          // Primary destinations moved into the shell so they render with the
+          // responsive sidebar (desktop) / rail (tablet) instead of a standalone
+          // mobile bottom bar. Their sub/detail routes stay top-level.
+          GoRoute(
+            path: '/search',
+            builder: (context, state) => const SearchScreen(),
+          ),
+          GoRoute(
+            path: '/bookmarks',
+            builder: (context, state) => const BookmarksScreen(),
+          ),
+          GoRoute(
+            path: '/trending',
+            builder: (context, state) => const TrendingTopicsScreen(),
+          ),
+          GoRoute(
+            path: '/notifications',
+            builder: (context, state) => const NotificationsScreen(),
+          ),
+          GoRoute(
+            path: '/groups',
+            builder: (context, state) => const GroupsScreen(),
+          ),
+          GoRoute(
+            path: '/channels',
+            builder: (context, state) => const ChannelsScreen(),
+          ),
+          GoRoute(
+            path: '/communities',
+            builder: (context, state) => const CommunitiesScreen(),
+          ),
+          GoRoute(
+            path: '/communities/topic/:topic',
+            builder: (context, state) =>
+                CommunitiesScreen(topic: state.pathParameters['topic']),
+          ),
         ],
       ),
 
@@ -1014,20 +1137,16 @@ class AppRouter {
         ),
       ),
       GoRoute(
-        path: '/notifications',
-        builder: (context, state) => const NotificationsScreen(),
-      ),
-      GoRoute(
-        path: '/search',
-        builder: (context, state) => const SearchScreen(),
-      ),
-      GoRoute(
-        path: '/bookmarks',
-        builder: (context, state) => const BookmarksScreen(),
-      ),
-      GoRoute(
         path: '/saved-grid',
         builder: (context, state) => const SavedGridScreen(),
+      ),
+      GoRoute(
+        path: '/saved-reels',
+        builder: (context, state) => const SavedReelsScreen(),
+      ),
+      GoRoute(
+        path: '/notes',
+        builder: (context, state) => const NotesScreen(),
       ),
       GoRoute(
         path: '/settings/account',
@@ -1115,21 +1234,8 @@ class AppRouter {
         ),
       ),
       GoRoute(
-        path: '/channels',
-        builder: (context, state) => const ChannelsScreen(),
-      ),
-      GoRoute(
         path: '/channels/create',
         builder: (context, state) => const CreateChannelScreen(),
-      ),
-      GoRoute(
-        path: '/communities',
-        builder: (context, state) => const CommunitiesScreen(),
-      ),
-      GoRoute(
-        path: '/communities/topic/:topic',
-        builder: (context, state) =>
-            CommunitiesScreen(topic: state.pathParameters['topic']),
       ),
       GoRoute(
         path: '/communities/create',
@@ -1181,6 +1287,12 @@ class AppRouter {
       GoRoute(
         path: '/communities/pinned-messages',
         builder: (context, state) => const PinnedMessagesScreen(),
+      ),
+      GoRoute(
+        path: '/communities/:communityId/pinned-messages',
+        builder: (context, state) => PinnedMessagesScreen(
+          communityId: state.pathParameters['communityId'],
+        ),
       ),
       GoRoute(
         path: '/communities/group-media',
@@ -1419,21 +1531,26 @@ class AppRouter {
         builder: (context, state) => const CreatorAnalyticsScreen(),
       ),
       GoRoute(
+        path: '/feed-analytics',
+        builder: (context, state) => const FeedAnalyticsScreen(),
+      ),
+      GoRoute(
         path: '/creator/audience',
         builder: (context, state) => const AudienceInsightsScreen(),
       ),
-      GoRoute(
-        path: '/creator/content-performance',
-        builder: (context, state) => const CreatorAnalyticsScreen(),
-      ),
-      GoRoute(
-        path: '/creator/monetization',
-        builder: (context, state) => const CreatorStudioScreen(),
-      ),
-      GoRoute(
-        path: '/creator/payouts',
-        builder: (context, state) => const AudienceInsightsScreen(),
-      ),
+        GoRoute(
+          path: '/creator/content-performance',
+          builder: (context, state) =>
+              const CreatorContentPerformanceScreen(),
+        ),
+        GoRoute(
+          path: '/creator/monetization',
+          builder: (context, state) => const CreatorMonetizationScreen(),
+        ),
+        GoRoute(
+          path: '/creator/payouts',
+          builder: (context, state) => const CreatorPayoutsScreen(),
+        ),
       // UIUX: Live extras
       GoRoute(
         path: '/live-summary',
@@ -1462,6 +1579,10 @@ class AppRouter {
       GoRoute(
         path: '/admin/moderation',
         builder: (context, state) => const ModerationCenterScreen(),
+      ),
+      GoRoute(
+        path: '/admin/reels-analytics',
+        builder: (context, state) => const ReelsAnalyticsScreen(),
       ),
       // UIUX: rich editors
       GoRoute(
@@ -1495,10 +1616,6 @@ class AppRouter {
       GoRoute(
         path: '/stories/new',
         builder: (context, state) => const NewStoryScreen(),
-      ),
-      GoRoute(
-        path: '/groups',
-        builder: (context, state) => const GroupsScreen(),
       ),
       GoRoute(
         path: '/groups/create',
@@ -1562,6 +1679,18 @@ class AppRouter {
         ),
       ),
       GoRoute(
+        path: '/groups/:groupId/invite-members',
+        builder: (context, state) => group_invite.GroupInviteMembersScreen(
+          groupId: state.pathParameters['groupId']!,
+        ),
+      ),
+      GoRoute(
+        path: '/groups/:groupId/join-requests',
+        builder: (context, state) => group_requests.GroupJoinRequestsScreen(
+          groupId: state.pathParameters['groupId']!,
+        ),
+      ),
+      GoRoute(
         path: '/groups/:groupId/call',
         builder: (context, state) => GroupCallScreen(
           roomId: 'group_${state.pathParameters['groupId']}',
@@ -1585,6 +1714,9 @@ class AppRouter {
         path: '/messaging/new-chat',
         builder: (context, state) => NewChatScreen(
           storyToShare: _extraValue<StoryModel>(state.extra, 'story'),
+          targetUid: _extraValue<String>(state.extra, 'targetUid') ?? '',
+          targetName: _extraValue<String>(state.extra, 'targetName') ?? 'Chat',
+          targetPhotoUrl: _extraValue<String>(state.extra, 'targetPhotoUrl'),
         ),
       ),
       GoRoute(
@@ -1621,28 +1753,16 @@ class AppRouter {
           isIncoming: _extraValue<bool>(state.extra, 'isIncoming') ?? false,
         ),
       ),
-      // Voice notes share the chat composer and also keep their accessible
-      // recorder/player routes for previews and deep links.
-      GoRoute(
-        path: '/voice-notes/record/:conversationId',
-        builder: (context, state) => VoiceRecorderScreen(
-          conversationId: state.pathParameters['conversationId'] ?? '',
-        ),
-      ),
-      GoRoute(
-        path: '/voice-notes/player',
-        builder: (context, state) {
-          final note =
-              _typedExtra<VoiceNoteModel>(state.extra) ??
-              _extraValue<VoiceNoteModel>(state.extra, 'voiceNote');
-          return note == null
-              ? const _RouteErrorScreen(message: 'Voice note is unavailable.')
-              : VoiceNotePlayerScreen(voiceNote: note);
-        },
-      ),
+      // Voice notes are recorded and played inline via the Messaging composer
+      // (messaging/providers/audio_recorder_provider.dart). The former standalone
+      // /voice-notes/* routes had no callers and a duplicate write path to the
+      // voice_notes collection, so they were removed.
+
       GoRoute(
         path: '/story-highlights/edit',
-        builder: (context, state) => const StoryHighlightsEditScreen(),
+        builder: (context, state) => StoryHighlightsEditScreen(
+          highlightId: state.uri.queryParameters['id'],
+        ),
       ),
       GoRoute(
         path: '/story-highlights/:userId',
@@ -1856,15 +1976,21 @@ class AppRouter {
       ),
       GoRoute(
         path: '/channel/:channelId/notifications',
-        builder: (context, state) => const ChannelNotificationSettingsScreen(),
+        builder: (context, state) => ChannelNotificationSettingsScreen(
+          channelId: state.pathParameters['channelId'] ?? '',
+        ),
       ),
       GoRoute(
         path: '/channel/:channelId/rules',
-        builder: (context, state) => const ChannelRulesScreen(),
+        builder: (context, state) => ChannelRulesScreen(
+          channelId: state.pathParameters['channelId'] ?? '',
+        ),
       ),
       GoRoute(
         path: '/channel/:channelId/invite-link',
-        builder: (context, state) => const ChannelInviteLinkScreen(),
+        builder: (context, state) => ChannelInviteLinkScreen(
+          channelId: state.pathParameters['channelId'] ?? '',
+        ),
       ),
       GoRoute(
         path: '/channel/:channelId/invite',
@@ -1892,7 +2018,9 @@ class AppRouter {
       ),
       GoRoute(
         path: '/channel/:channelId/permissions',
-        builder: (context, state) => const ChannelPermissionsScreen(),
+        builder: (context, state) => ChannelPermissionsScreen(
+          channelId: state.pathParameters['channelId'] ?? '',
+        ),
       ),
       GoRoute(
         path: '/channel/:channelId/banned',
@@ -1942,6 +2070,49 @@ class AppRouter {
       GoRoute(
         path: '/settings/community-guidelines',
         builder: (context, state) => const CommunityGuidelinesScreen(),
+      ),
+      GoRoute(
+        path: '/sports-select',
+        builder: (context, state) => const SportsSelectScreen(),
+      ),
+      GoRoute(
+        path: '/roles-select',
+        builder: (context, state) => const RolesSelectScreen(),
+      ),
+      GoRoute(
+        path: '/verification-code',
+        builder: (context, state) => VerificationCodeScreen(
+          destination: state.uri.queryParameters['to'] ??
+              _extraValue<String>(state.extra, 'destination') ??
+              '',
+          isPhone: state.uri.queryParameters['phone'] == 'true' ||
+              (_extraValue<bool>(state.extra, 'isPhone') ?? false),
+          verificationId:
+              _extraValue<String>(state.extra, 'verificationId'),
+          nextRoute: state.uri.queryParameters['next'] ?? '/setup-complete',
+        ),
+      ),
+      GoRoute(
+        path: '/sms-verify',
+        builder: (context, state) => SmsVerifyScreen(
+          initialPhone: state.uri.queryParameters['phone'] ??
+              _extraValue<String>(state.extra, 'phone'),
+        ),
+      ),
+      GoRoute(
+        path: '/set-new-password',
+        builder: (context, state) => SetNewPasswordScreen(
+          oobCode: state.uri.queryParameters['oobCode'] ??
+              _extraValue<String>(state.extra, 'oobCode'),
+        ),
+      ),
+      GoRoute(
+        path: '/setup-profile',
+        builder: (context, state) => const SetupProfileScreen(),
+      ),
+      GoRoute(
+        path: '/verify-account',
+        builder: (context, state) => const VerifyAccountScreen(),
       ),
       GoRoute(
         path: '/safety-center',

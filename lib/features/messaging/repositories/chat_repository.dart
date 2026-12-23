@@ -7,7 +7,9 @@ import 'package:postgram/core/services/storage/media_compression_service.dart';
 import 'package:postgram/core/services/storage/media_storage_service.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:postgram/core/config/app_constants.dart';
+import 'package:postgram/features/notifications/repositories/notification_repository.dart';
 import 'package:postgram/shared/models/message_model.dart';
+import 'package:postgram/shared/models/notification_model.dart';
 
 final chatRepositoryProvider = Provider<ChatRepository>((ref) {
   return ChatRepository(FirebaseFirestore.instance);
@@ -56,7 +58,7 @@ class MediaChatMediaUploader implements ChatMediaUploader {
     if (userId == null || userId.isEmpty) {
       throw StateError('Sign in to upload a chat attachment.');
     }
-    final storage = MediaStorageService();
+    const storage = MediaStorageService();
     final folder = 'chats/$conversationId/$userId';
     final uniqueName = '${DateTime.now().millisecondsSinceEpoch}_$fileName';
     final ct = attachment.contentType.toLowerCase();
@@ -77,6 +79,7 @@ class MediaChatMediaUploader implements ChatMediaUploader {
         folder: folder,
         fileName: uniqueName,
         contentType: attachment.contentType,
+        maxBytes: MediaSizeLimits.chatMaxAudioBytes,
       );
       return res.url;
     }
@@ -149,17 +152,21 @@ class ChatRepository {
   final ChatUserLookup _currentUserLookup;
   final ChatMessageStore _messageStore;
   final ChatMediaUploader _mediaUploader;
+  final NotificationRepository _notifications;
 
   ChatRepository(
     FirebaseFirestore firestore, {
     ChatUserLookup? currentUserLookup,
     ChatMessageStore? messageStore,
     ChatMediaUploader? mediaUploader,
+    NotificationRepository? notifications,
   }) : _firestore = firestore,
        _currentUserLookup =
            currentUserLookup ?? (() => FirebaseAuth.instance.currentUser),
        _messageStore = messageStore ?? FirestoreChatMessageStore(firestore),
-       _mediaUploader = mediaUploader ?? MediaChatMediaUploader();
+       _mediaUploader = mediaUploader ?? MediaChatMediaUploader(),
+       _notifications =
+           notifications ?? NotificationRepository(firestore);
 
   String getConversationId(String uid1, String uid2) {
     if (uid1.isEmpty || uid2.isEmpty || uid1 == uid2) {
@@ -322,9 +329,66 @@ class ChatRepository {
         'lastMessageTime': now.toIso8601String(),
         'lastMessageSenderUid': senderUid,
         'updatedAt': FieldValue.serverTimestamp(),
+        // Per-recipient unread counter (nested map keyed by uid). Written as a
+        // NESTED map (not a dotted `'unread.$uid'` key) because Firestore
+        // `set(merge:true)` treats dotted keys as literal field names, which the
+        // rules allowlist rejects. A nested map deep-merges into the existing
+        // `unread` map (preserving the sibling participant's counter) and the
+        // rules' validUnreadChange() gate accepts the +1 increment. Powers the
+        // Messages badge across nav surfaces.
+        'unread': <String, dynamic>{
+          recipientUid: FieldValue.increment(1),
+        },
       },
       messageData: messageData,
       voiceNoteData: voiceNoteData,
+    );
+
+    // In-app notification for the recipient (best-effort; delivery of the
+    // message itself already succeeded).
+    await _notifyIncomingMessage(
+      recipientUid: recipientUid,
+      senderUid: senderUid,
+      senderDisplayName: senderDisplayName,
+      senderPhotoUrl: currentUser.photoURL,
+      conversationId: conversationId,
+      message: message,
+    );
+  }
+
+  Future<void> _notifyIncomingMessage({
+    required String recipientUid,
+    required String senderUid,
+    required String senderDisplayName,
+    String? senderPhotoUrl,
+    required String conversationId,
+    required MessageModel message,
+  }) async {
+    final preview = switch (message.type) {
+      MessageType.text =>
+        message.content.trim().isEmpty
+            ? 'sent you a message'
+            : message.content.trim(),
+      MessageType.image => 'sent you a photo',
+      MessageType.video => 'sent you a video',
+      MessageType.audio => 'sent you a voice message',
+      MessageType.document => 'sent you a file',
+      _ => 'sent you a message',
+    };
+    await _notifications.createNotification(
+      NotificationModel(
+        id: '',
+        targetUid: recipientUid,
+        actorUid: senderUid,
+        actorUsername: senderDisplayName,
+        actorDisplayName: senderDisplayName,
+        actorPhotoUrl: senderPhotoUrl,
+        type: NotificationType.system,
+        postId: conversationId,
+        targetPath: '/messaging/chat/$conversationId',
+        previewText: preview,
+        createdAt: DateTime.now(),
+      ),
     );
   }
 
@@ -423,6 +487,19 @@ class ChatRepository {
         .update({'content': newContent, 'isEdited': true});
   }
 
+  Future<void> setMessagePinned({
+    required String conversationId,
+    required String messageId,
+    required bool isPinned,
+  }) async {
+    await _firestore
+        .collection(AppConstants.conversationsCollection)
+        .doc(conversationId)
+        .collection(AppConstants.messagesCollection)
+        .doc(messageId)
+        .update({'isPinned': isPinned});
+  }
+
   Future<void> deleteMessage({
     required String conversationId,
     required String messageId,
@@ -487,6 +564,81 @@ class ChatRepository {
     return _firestore.collection('users').doc(uid).snapshots();
   }
 
+  /// Stream a single conversation document. Used to observe the shared
+  /// `typing` heartbeat map without introducing a new collection.
+  Stream<DocumentSnapshot<Map<String, dynamic>>> streamConversation(
+    String conversationId,
+  ) {
+    return _firestore
+        .collection(AppConstants.conversationsCollection)
+        .doc(conversationId)
+        .snapshots();
+  }
+
+  /// Write (or clear) a typing heartbeat for [uid] on the conversation doc.
+  /// Reuses the existing conversations collection — no new collection or
+  /// cloud storage is created.
+  Future<void> setTyping({
+    required String conversationId,
+    required String uid,
+    required bool typing,
+  }) async {
+    if (conversationId.isEmpty || uid.isEmpty) return;
+    final convRef = _firestore
+        .collection(AppConstants.conversationsCollection)
+        .doc(conversationId);
+    await convRef.set(
+      {
+        'typing.$uid': typing
+            ? FieldValue.serverTimestamp()
+            : FieldValue.delete(),
+      },
+      SetOptions(merge: true),
+    );
+  }
+
+  /// Mark messages sent by [otherUid] as read by [uid] so read receipts can
+  /// render. Writes into the pre-existing `readByUids` field on each message.
+  Future<void> markMessagesRead({
+    required String conversationId,
+    required String otherUid,
+    required String uid,
+  }) async {
+    if (conversationId.isEmpty || otherUid.isEmpty || uid.isEmpty) return;
+    final messages = _firestore
+        .collection(AppConstants.conversationsCollection)
+        .doc(conversationId)
+        .collection(AppConstants.messagesCollection);
+    final snapshot = await messages
+        .where('senderUid', isEqualTo: otherUid)
+        .limit(AppConstants.messagesPerPage)
+        .get();
+    final batch = _firestore.batch();
+    var changed = 0;
+    for (final doc in snapshot.docs) {
+      final readBy = List<String>.from(doc.data()['readByUids'] ?? []);
+      if (readBy.contains(uid)) continue;
+      batch.update(doc.reference, {
+        'readByUids': FieldValue.arrayUnion([uid]),
+      });
+      changed++;
+    }
+    if (changed > 0) {
+      await batch.commit();
+    }
+    // Clear this participant's unread counter so the Messages badge drops when
+    // the chat is opened. set(merge) is used (not update) so a missing doc or
+    // first-ever read never throws. Nested map (not a dotted key) so the
+    // deep-merge preserves the other participant's counter and the rules accept
+    // the self-reset-to-0.
+    await _firestore
+        .collection(AppConstants.conversationsCollection)
+        .doc(conversationId)
+        .set({
+      'unread': <String, dynamic>{uid: 0},
+    }, SetOptions(merge: true));
+  }
+
   /// Get a list of users for forwarding (excludes the current user)
   Future<List<Map<String, dynamic>>> getUsersForForward(String currentUid,
       {int limit = 30}) async {
@@ -500,3 +652,27 @@ class ChatRepository {
         .toList();
   }
 }
+
+/// Live conversation list for [uid]. A single Firestore stream backs both the
+/// chat list and the Messages nav badge, so they never disagree.
+final conversationsStreamProvider =
+    StreamProvider.family<List<Map<String, dynamic>>, String>((ref, uid) {
+  if (uid.isEmpty) return Stream.value(const <Map<String, dynamic>>[]);
+  return ref.watch(chatRepositoryProvider).streamConversations(uid);
+});
+
+/// Total unread direct messages for the signed-in user, summed from the
+/// per-recipient `unread.<uid>` counters maintained on each conversation doc.
+final totalUnreadMessagesProvider = Provider<int>((ref) {
+  final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
+  if (uid.isEmpty) return 0;
+  final conversations = ref.watch(conversationsStreamProvider(uid));
+  return conversations.maybeWhen(
+    data: (list) => list.fold<int>(0, (acc, conv) {
+      final entry = (conv['unread'] as Map?)?[uid];
+      final n = entry is num ? entry.toInt() : 0;
+      return n > 0 ? acc + n : acc;
+    }),
+    orElse: () => 0,
+  );
+});

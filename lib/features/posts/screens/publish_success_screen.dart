@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:postgram/core/utils/constants.dart';
 import 'package:postgram/core/widgets/avatar_widget.dart';
 import 'package:postgram/shared/models/post_model.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
+import 'package:share_plus/share_plus.dart';
 
 /// Publish Success Screen - Celebration screen after post is published
 /// Features: Congratulations message, post preview, action buttons
@@ -10,6 +12,24 @@ class PublishSuccessScreen extends StatelessWidget {
   final PostModel post;
 
   const PublishSuccessScreen({super.key, required this.post});
+
+  Future<void> _sharePost(BuildContext context) async {
+    final postUrl =
+        '${AppConstants.deepLinkPrefix}/post/${Uri.encodeComponent(post.id)}';
+    final shareText = post.content.trim().isEmpty
+        ? 'Check out my new post on Postgram:\n$postUrl'
+        : '${post.content.trim()}\n\n$postUrl';
+    try {
+      await SharePlus.instance.share(
+        ShareParams(text: shareText, title: 'Share Postgram post'),
+      );
+    } catch (_) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not open the share sheet.')),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -60,14 +80,7 @@ class PublishSuccessScreen extends StatelessWidget {
               horizontal: DesignTokens.space2,
             ),
             child: OutlinedButton(
-              onPressed: () {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text('Share option opened'),
-                    backgroundColor: context.palette.brand,
-                  ),
-                );
-              },
+              onPressed: () => _sharePost(context),
               style: OutlinedButton.styleFrom(
                 backgroundColor: context.palette.surface,
                 foregroundColor: Colors.black,
@@ -364,14 +377,15 @@ class PublishSuccessScreen extends StatelessWidget {
                                           ),
                                       ],
                                     ),
-                                    Text(
-                                      post.displayNameOrUsername,
-                                      style: theme.textTheme.bodySmall
-                                          ?.copyWith(
-                                            color:
-                                                context.palette.textSecondary,
-                                          ),
-                                    ),
+                                    if (post.authorUsername.isNotEmpty)
+                                      Text(
+                                        '@${post.authorUsername}',
+                                        style: theme.textTheme.bodySmall
+                                            ?.copyWith(
+                                              color:
+                                                  context.palette.textSecondary,
+                                            ),
+                                      ),
                                   ],
                                 ),
                               ),
@@ -400,7 +414,7 @@ class PublishSuccessScreen extends StatelessWidget {
 
                           // Time
                           Text(
-                            '3h ago',
+                            'Just now',
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: context.palette.textMuted,
                             ),
@@ -408,39 +422,44 @@ class PublishSuccessScreen extends StatelessWidget {
 
                           const SizedBox(height: DesignTokens.space3),
 
-                          // Post image
-                          Container(
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(
-                                DesignTokens.radiusMd,
+                          // Post media preview (shown only when media exists)
+                          if (post.mediaUrls.isNotEmpty ||
+                              (post.videoUrl != null && post.videoUrl!.isNotEmpty))
+                            Container(
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(
+                                  DesignTokens.radiusMd,
+                                ),
+                                image: post.mediaUrls.isEmpty
+                                    ? null
+                                    : DecorationImage(
+                                        image: NetworkImage(post.mediaUrls.first),
+                                        fit: BoxFit.cover,
+                                      ),
+                                color: post.mediaUrls.isEmpty
+                                    ? const Color(0xFFEDE6FB)
+                                    : null,
                               ),
-                              image: post.mediaUrls.isEmpty
-                                  ? null
-                                  : DecorationImage(
-                                      image: NetworkImage(post.mediaUrls.first),
-                                      fit: BoxFit.cover,
-                                    ),
-                              color: post.mediaUrls.isEmpty
-                                  ? const Color(0xFFEDE6FB)
+                              height: 200,
+                              width: double.infinity,
+                              child: (post.videoUrl != null &&
+                                      post.videoUrl!.isNotEmpty)
+                                  ? Center(
+                                      child: Container(
+                                        padding: const EdgeInsets.all(12),
+                                        decoration: BoxDecoration(
+                                          color: context.palette.brand,
+                                          shape: BoxShape.circle,
+                                        ),
+                                        child: const Icon(
+                                          Icons.play_arrow_rounded,
+                                          color: Colors.white,
+                                          size: 24,
+                                        ),
+                                      ),
+                                    )
                                   : null,
                             ),
-                            height: 200,
-                            width: double.infinity,
-                            child: Center(
-                              child: Container(
-                                padding: const EdgeInsets.all(12),
-                                decoration: BoxDecoration(
-                                  color: context.palette.brand,
-                                  shape: BoxShape.circle,
-                                ),
-                                child: const Icon(
-                                  Icons.play_arrow_rounded,
-                                  color: Colors.white,
-                                  size: 24,
-                                ),
-                              ),
-                            ),
-                          ),
 
                           const SizedBox(height: DesignTokens.space3),
 
@@ -456,7 +475,7 @@ class PublishSuccessScreen extends StatelessWidget {
                                   ),
                                   const SizedBox(width: 4),
                                   Text(
-                                    '1.2K',
+                                    '${post.commentsCount}',
                                     style: theme.textTheme.bodySmall?.copyWith(
                                       color: context.palette.textSecondary,
                                       fontWeight: FontWeight.w600,
@@ -474,7 +493,7 @@ class PublishSuccessScreen extends StatelessWidget {
                                   ),
                                   const SizedBox(width: 4),
                                   Text(
-                                    '4.8K',
+                                    '${post.likesCount}',
                                     style: theme.textTheme.bodySmall?.copyWith(
                                       color: context.palette.textSecondary,
                                       fontWeight: FontWeight.w600,
@@ -540,14 +559,7 @@ class PublishSuccessScreen extends StatelessWidget {
                     SizedBox(
                       width: double.infinity,
                       child: OutlinedButton(
-                        onPressed: () {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text('Share your post'),
-                              backgroundColor: context.palette.brand,
-                            ),
-                          );
-                        },
+                        onPressed: () => _sharePost(context),
                         style: OutlinedButton.styleFrom(
                           backgroundColor: context.palette.brand.withValues(
                             alpha: 0.1,

@@ -123,21 +123,6 @@ class TwoFactorAuthService {
     );
   }
 
-  /// Generate verification code (for demo/testing)
-  Future<String> generateVerificationCode({
-    required TwoFactorMethod method,
-    TwoFactorVerificationType type = TwoFactorVerificationType.login,
-    String? phoneNumber,
-    String? email,
-  }) async {
-    return await _repository.generateVerificationCode(
-      method: method,
-      type: type,
-      phoneNumber: phoneNumber,
-      email: email,
-    );
-  }
-
   /// Send verification code via SMS
   Future<bool> sendSmsVerificationCode(String phoneNumber) async {
     try {
@@ -164,42 +149,11 @@ class TwoFactorAuthService {
     }
   }
 
-  /// Send push notification for verification
-  Future<bool> sendPushVerification(String deviceToken) async {
-    try {
-      final result = await _functions.httpsCallable('sendPushVerification').call({
-        'deviceToken': deviceToken,
-      });
-      return result.data['sent'] == true;
-    } catch (e) {
-      _log('Failed to send Push verification: $e');
-      return false;
-    }
-  }
-
   /// Verify TOTP code
   Future<bool> verifyTotpCode(String code) async {
     return await verifyTwoFactorCode(
       code: code,
       method: TwoFactorMethod.totp,
-    );
-  }
-
-  /// Verify SMS code
-  Future<bool> verifySmsCode(String code, String verificationId) async {
-    return await verifyTwoFactorCode(
-      code: code,
-      method: TwoFactorMethod.sms,
-      verificationId: verificationId,
-    );
-  }
-
-  /// Verify Email code
-  Future<bool> verifyEmailCode(String code, String verificationId) async {
-    return await verifyTwoFactorCode(
-      code: code,
-      method: TwoFactorMethod.email,
-      verificationId: verificationId,
     );
   }
 
@@ -218,11 +172,6 @@ class TwoFactorAuthService {
   /// Get backup codes
   Future<List<TwoFactorBackupCodeModel>> getBackupCodes() async {
     return await _repository.getBackupCodes();
-  }
-
-  /// Get unused backup codes
-  Future<List<TwoFactorBackupCodeModel>> getUnusedBackupCodes() async {
-    return [];
   }
 
   /// Check if backup codes are available
@@ -445,20 +394,6 @@ class TwoFactorAuthService {
     } catch (e) {
       return {};
     }
-  }
-
-  // ===========================================================================
-  // DEMO DATA
-  // ===========================================================================
-
-  /// Create demo 2FA data for testing
-  Future<void> createDemoData() async {
-    await _repository.createDemoData();
-  }
-
-  /// Get demo verification code (for testing only)
-  Future<String?> getDemoVerificationCode(TwoFactorMethod method) async {
-    return await _repository.getDemoVerificationCode(method);
   }
 
   /// Get the current 2FA status as a string

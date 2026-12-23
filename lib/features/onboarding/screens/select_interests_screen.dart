@@ -35,6 +35,39 @@ class _SelectInterestsScreenState extends State<SelectInterestsScreen> {
     _topics = (widget.initialTopics ?? InterestTopic.defaultTopics)
         .map((topic) => topic.copyWith(isSelected: false))
         .toList();
+    if (widget.initialTopics == null) {
+      _hydrateSavedInterests();
+    }
+  }
+
+  Future<void> _hydrateSavedInterests() async {
+    try {
+      final uid = FirebaseAuth.instance.currentUser?.uid;
+      if (uid == null || uid.isEmpty) return;
+      final doc =
+          await FirebaseFirestore.instance.collection('users').doc(uid).get();
+      final saved = (doc.data()?['interests'] as List?)
+              ?.map((e) => e.toString())
+              .toSet() ??
+          const <String>{};
+      if (saved.isEmpty || !mounted) return;
+      final restored = _topics
+          .where((t) => saved.contains(t.id))
+          .take(widget.maxSelections)
+          .toList();
+      if (restored.isEmpty) return;
+      setState(() {
+        _selectedTopics
+          ..clear()
+          ..addAll(restored);
+        _topics = _topics
+            .map((t) => t.copyWith(
+                isSelected: restored.any((sel) => sel.id == t.id)))
+            .toList();
+      });
+    } catch (_) {
+      // Non-fatal in offline/preview flows.
+    }
   }
 
   @override
@@ -133,15 +166,17 @@ class _SelectInterestsScreenState extends State<SelectInterestsScreen> {
               ),
               child: Row(
                 children: [
-                  Text(
-                    '${_selectedTopics.length} selected',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: context.palette.textPrimary,
+                  Expanded(
+                    child: Text(
+                      '${_selectedTopics.length} selected',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: context.palette.textPrimary,
+                      ),
                     ),
                   ),
-                  const Spacer(),
                   SizedBox(
                     width: 170,
                     height: 46,
@@ -254,7 +289,7 @@ class _InterestTile extends StatelessWidget {
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
         decoration: BoxDecoration(
-          color: selected ? AuthColors.violet : Colors.white,
+          color: selected ? AuthColors.violet : context.palette.surface,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
             color: selected ? AuthColors.violet : context.palette.border,
@@ -280,7 +315,7 @@ class _InterestTile extends StatelessWidget {
                       shape: BoxShape.circle,
                       color: selected
                           ? Colors.white.withValues(alpha: 0.18)
-                          : const Color(0xFFF2EEFB),
+                          : context.palette.brand.withValues(alpha: 0.12),
                     ),
                     child: Center(
                       child: Text(

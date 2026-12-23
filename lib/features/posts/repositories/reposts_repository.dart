@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:postgram/core/config/app_constants.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
+import 'package:postgram/features/followers/repositories/follow_repository.dart';
 import 'package:postgram/features/posts/repositories/post_repository.dart';
 import 'package:postgram/shared/models/post_model.dart';
 
@@ -107,12 +108,17 @@ class RepostsRepository {
               final userData = userDoc.data()!;
               final currentUser = _ref.read(authRepositoryProvider).currentUser;
 
-              // Check if current user is following this user
-              final followers = userData['followers'] as List?;
-              final isFollowing =
-                  currentUser != null &&
-                  followers != null &&
-                  followers.contains(currentUser.uid);
+              // Check if current user is following this user via the canonical
+              // `following` subcollection (not the legacy user-doc array).
+              final isFollowing = currentUser != null &&
+                  currentUser.uid != userId &&
+                  (await _firestore
+                          .collection(AppConstants.usersCollection)
+                          .doc(currentUser.uid)
+                          .collection('following')
+                          .doc(userId)
+                          .get())
+                      .exists;
 
               reposts.add(
                 RepostInfo(
@@ -205,54 +211,48 @@ class RepostsRepository {
     }
   }
 
-  /// Follow a user
+  /// Follow a user. Delegates to the canonical [FollowRepository] so the
+  /// relationship is written to the shared `following`/`followers` subcollection
+  /// model (with the `uid` field the security rules require) instead of a
+  /// separate array on the user document, which the rest of the app does not
+  /// read and the rules reject.
   Future<bool> followUser(String userId) async {
     final fs = _firestore;
     if (fs == null) return false;
     final currentUser = _ref.read(authRepositoryProvider).currentUser;
-    if (currentUser == null) {
+    if (currentUser == null || userId.isEmpty || userId == currentUser.uid) {
       return false;
     }
-
     try {
-      await fs
+      final targetDoc = await fs
           .collection(AppConstants.usersCollection)
-          .doc(currentUser.uid)
-          .update({
-            'following': FieldValue.arrayUnion([userId]),
-          });
-
-      await fs.collection(AppConstants.usersCollection).doc(userId).update({
-        'followers': FieldValue.arrayUnion([currentUser.uid]),
-      });
-
+          .doc(userId)
+          .get();
+      final isPrivate = targetDoc.data()?['isPrivate'] == true;
+      await _ref.read(followRepositoryProvider).followUser(
+            currentUid: currentUser.uid,
+            targetUid: userId,
+            isTargetPrivate: isPrivate,
+          );
       return true;
     } catch (e) {
       return false;
     }
   }
 
-  /// Unfollow a user
+  /// Unfollow a user (canonical subcollection model — see [followUser]).
   Future<bool> unfollowUser(String userId) async {
     final fs = _firestore;
     if (fs == null) return false;
     final currentUser = _ref.read(authRepositoryProvider).currentUser;
-    if (currentUser == null) {
+    if (currentUser == null || userId.isEmpty) {
       return false;
     }
-
     try {
-      await fs
-          .collection(AppConstants.usersCollection)
-          .doc(currentUser.uid)
-          .update({
-            'following': FieldValue.arrayRemove([userId]),
-          });
-
-      await fs.collection(AppConstants.usersCollection).doc(userId).update({
-        'followers': FieldValue.arrayRemove([currentUser.uid]),
-      });
-
+      await _ref.read(followRepositoryProvider).unfollowUser(
+            currentUid: currentUser.uid,
+            targetUid: userId,
+          );
       return true;
     } catch (e) {
       return false;

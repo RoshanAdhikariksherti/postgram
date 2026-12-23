@@ -700,9 +700,6 @@ class _UploadProgressIndicatorState extends State<UploadProgressIndicator>
     return AnimatedBuilder(
       animation: _controller,
       builder: (context, _) {
-        final progress = widget.totalBytes > 0
-            ? (widget.bytesSent / widget.totalBytes).clamp(0.0, 1.0)
-            : 0.0;
         final animatedProgress = _progressAnimation.value;
 
         return Column(

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -10,6 +12,7 @@ import 'package:postgram/core/effects/skeleton_shimmer.dart';
 import 'package:postgram/core/theme/design_tokens.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
 import 'package:postgram/features/system/repositories/system_status_repository.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class _SystemStateScaffold extends StatelessWidget {
   const _SystemStateScaffold({
@@ -19,9 +22,11 @@ class _SystemStateScaffold extends StatelessWidget {
     this.accentColor,
     this.primaryLabel,
     this.onPrimary,
+    this.primaryBusy = false,
     this.secondaryLabel,
     this.onSecondary,
     this.badge,
+    this.extra,
   });
 
   final IconData icon;
@@ -30,9 +35,11 @@ class _SystemStateScaffold extends StatelessWidget {
   final Color? accentColor;
   final String? primaryLabel;
   final VoidCallback? onPrimary;
+  final bool primaryBusy;
   final String? secondaryLabel;
   final VoidCallback? onSecondary;
   final Widget? badge;
+  final Widget? extra;
 
   @override
   Widget build(BuildContext context) {
@@ -45,10 +52,10 @@ class _SystemStateScaffold extends StatelessWidget {
         intensity: 0.14,
         child: SafeArea(
           child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 440),
-              child: Padding(
-                padding: const EdgeInsets.all(24),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 440),
                 child: DepthCard(
                   padding: const EdgeInsets.all(28),
                   child: Column(
@@ -86,14 +93,28 @@ class _SystemStateScaffold extends StatelessWidget {
                           height: 1.45,
                         ),
                       ),
-                      if (primaryLabel != null && onPrimary != null) ...[
+                      if (extra != null) ...[
+                        const SizedBox(height: 14),
+                        extra!,
+                      ],
+                      if (primaryLabel != null &&
+                          (onPrimary != null || primaryBusy)) ...[
                         const SizedBox(height: 22),
                         SizedBox(
                           width: double.infinity,
                           child: PressScale(
                             child: FilledButton(
-                              onPressed: onPrimary,
-                              child: Text(primaryLabel!),
+                              onPressed: primaryBusy ? null : onPrimary,
+                              child: primaryBusy
+                                  ? const SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : Text(primaryLabel!),
                             ),
                           ),
                         ),
@@ -121,9 +142,43 @@ class _SystemStateScaffold extends StatelessWidget {
 }
 
 /// #269 No Internet Screen
-class NoInternetScreen extends StatelessWidget {
-  const NoInternetScreen({super.key, this.onRetry});
+class NoInternetScreen extends StatefulWidget {
+  const NoInternetScreen({super.key, this.onRetry, this.repository});
   final VoidCallback? onRetry;
+  final SystemStatusRepository? repository;
+
+  @override
+  State<NoInternetScreen> createState() => _NoInternetScreenState();
+}
+
+class _NoInternetScreenState extends State<NoInternetScreen> {
+  bool _checking = false;
+
+  Future<void> _handleRetry() async {
+    if (_checking) return;
+    if (widget.onRetry != null) {
+      widget.onRetry!();
+      return;
+    }
+    setState(() => _checking = true);
+    final online =
+        await (widget.repository ?? SystemStatusRepository()).checkConnection();
+    if (!mounted) return;
+    setState(() => _checking = false);
+    if (online) {
+      if (context.canPop()) {
+        context.pop();
+      } else {
+        context.go('/home');
+      }
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Still offline. Please check your network connection.'),
+        ),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -133,8 +188,9 @@ class NoInternetScreen extends StatelessWidget {
       title: 'No Internet Connection',
       message:
           'Check your Wi-Fi or mobile data connection. Cached posts and conversations remain available.',
-      primaryLabel: 'Try Again',
-      onPrimary: onRetry ?? () => context.go('/home'),
+      primaryLabel: _checking ? 'Checking…' : 'Try Again',
+      primaryBusy: _checking,
+      onPrimary: _handleRetry,
       secondaryLabel: 'Go Back',
       onSecondary: () =>
           context.canPop() ? context.pop() : context.go('/home'),
@@ -143,9 +199,60 @@ class NoInternetScreen extends StatelessWidget {
 }
 
 /// #270 Connection Lost Screen
-class ConnectionLostScreen extends StatelessWidget {
-  const ConnectionLostScreen({super.key, this.onReconnect});
+class ConnectionLostScreen extends StatefulWidget {
+  const ConnectionLostScreen({super.key, this.onReconnect, this.repository});
   final VoidCallback? onReconnect;
+  final SystemStatusRepository? repository;
+
+  @override
+  State<ConnectionLostScreen> createState() => _ConnectionLostScreenState();
+}
+
+class _ConnectionLostScreenState extends State<ConnectionLostScreen> {
+  Timer? _autoTimer;
+  bool _checking = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _autoTimer = Timer.periodic(
+      const Duration(seconds: 8),
+      (_) => _checkAndReconnect(silent: true),
+    );
+  }
+
+  @override
+  void dispose() {
+    _autoTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _checkAndReconnect({bool silent = false}) async {
+    if (_checking) return;
+    if (!silent && widget.onReconnect != null) {
+      widget.onReconnect!();
+      return;
+    }
+    if (!silent && mounted) setState(() => _checking = true);
+    final online =
+        await (widget.repository ?? SystemStatusRepository()).checkConnection();
+    if (!mounted) return;
+    if (!silent) setState(() => _checking = false);
+    if (online) {
+      _autoTimer?.cancel();
+      if (context.canPop()) {
+        context.pop();
+      } else {
+        context.go('/home');
+      }
+    } else if (!silent) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Servers are still unreachable. Retrying shortly.'),
+        ),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -160,34 +267,76 @@ class ConnectionLostScreen extends StatelessWidget {
         children: [
           LivePulseIndicator(color: context.palette.caution, size: 9),
           const SizedBox(width: 8),
-          Text(
-            'Reconnecting...',
-            style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                  color: context.palette.caution,
-                  fontWeight: FontWeight.w600,
-                ),
+          Flexible(
+            child: Text(
+              _checking ? 'Checking connection...' : 'Reconnecting...',
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: context.palette.caution,
+                    fontWeight: FontWeight.w600,
+                  ),
+            ),
           ),
         ],
       ),
       primaryLabel: 'Reconnect Now',
-      onPrimary: onReconnect ?? () => context.go('/home'),
+      primaryBusy: _checking,
+      onPrimary: () => _checkAndReconnect(silent: false),
+      secondaryLabel: 'Service Status',
+      onSecondary: () => context.push('/system/status'),
     );
   }
 }
 
 /// #271 Maintenance Screen
-class MaintenanceScreen extends StatelessWidget {
-  const MaintenanceScreen({super.key});
+class MaintenanceScreen extends StatefulWidget {
+  const MaintenanceScreen({super.key, this.repository});
+  final SystemStatusRepository? repository;
+
+  @override
+  State<MaintenanceScreen> createState() => _MaintenanceScreenState();
+}
+
+class _MaintenanceScreenState extends State<MaintenanceScreen> {
+  late final SystemStatusRepository _repo =
+      widget.repository ?? SystemStatusRepository();
+  bool _checking = false;
+
+  Future<void> _refreshStatus() async {
+    setState(() => _checking = true);
+    final status = await _repo.fetchStatusOnce();
+    if (!mounted) return;
+    setState(() => _checking = false);
+    if (!status.maintenanceMode) {
+      context.go('/home');
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Maintenance is still in progress.')),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    return _SystemStateScaffold(
-      icon: Icons.build_circle_outlined,
-      title: 'Scheduled Maintenance',
-      message:
-          'Postgram is currently undergoing scheduled maintenance to improve speed and reliability. Please check back shortly.',
-      primaryLabel: 'Check Service Status',
-      onPrimary: () => context.push('/system/status'),
+    return StreamBuilder<SystemStatus>(
+      initialData: const SystemStatus(),
+      stream: _repo.streamStatus(),
+      builder: (context, snapshot) {
+        final status = snapshot.data ?? const SystemStatus();
+        return _SystemStateScaffold(
+          icon: Icons.build_circle_outlined,
+          title: 'Scheduled Maintenance',
+          message: status.maintenanceMessage,
+          primaryLabel:
+              status.maintenanceMode ? 'Refresh Status' : 'Return to Postgram',
+          primaryBusy: _checking,
+          onPrimary: status.maintenanceMode
+              ? _refreshStatus
+              : () => context.go('/home'),
+          secondaryLabel: 'Check Service Status',
+          onSecondary: () => context.push('/system/status'),
+        );
+      },
     );
   }
 }
@@ -256,6 +405,8 @@ class AccessDeniedScreen extends StatelessWidget {
           'You do not have permission to view this content or perform this action.',
       primaryLabel: 'Return Home',
       onPrimary: () => context.go('/home'),
+      secondaryLabel: context.canPop() ? 'Go Back' : null,
+      onSecondary: context.canPop() ? () => context.pop() : null,
     );
   }
 }
@@ -302,7 +453,8 @@ class SystemEmptyStateScreen extends StatelessWidget {
   const SystemEmptyStateScreen({
     super.key,
     this.title = 'Nothing Here Yet',
-    this.message = 'When new activity or content arrives, it will appear right here.',
+    this.message =
+        'When new activity or content arrives, it will appear right here.',
   });
 
   final String title;
@@ -316,14 +468,50 @@ class SystemEmptyStateScreen extends StatelessWidget {
       message: message,
       primaryLabel: 'Explore Postgram',
       onPrimary: () => context.go('/home'),
+      secondaryLabel: context.canPop() ? 'Go Back' : null,
+      onSecondary: context.canPop() ? () => context.pop() : null,
     );
   }
 }
 
 /// #277 Retry Screen
-class SystemRetryScreen extends StatelessWidget {
-  const SystemRetryScreen({super.key, this.onRetry});
+class SystemRetryScreen extends StatefulWidget {
+  const SystemRetryScreen({super.key, this.onRetry, this.repository});
   final VoidCallback? onRetry;
+  final SystemStatusRepository? repository;
+
+  @override
+  State<SystemRetryScreen> createState() => _SystemRetryScreenState();
+}
+
+class _SystemRetryScreenState extends State<SystemRetryScreen> {
+  bool _busy = false;
+
+  Future<void> _handleRetry() async {
+    if (_busy) return;
+    if (widget.onRetry != null) {
+      widget.onRetry!();
+      return;
+    }
+    setState(() => _busy = true);
+    final online =
+        await (widget.repository ?? SystemStatusRepository()).checkConnection();
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (online) {
+      if (context.canPop()) {
+        context.pop(true);
+      } else {
+        context.go('/home');
+      }
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not reach Postgram servers. Please try again.'),
+        ),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -332,7 +520,8 @@ class SystemRetryScreen extends StatelessWidget {
       title: 'Action Could Not Complete',
       message: 'Tap Retry to run this operation again.',
       primaryLabel: 'Retry',
-      onPrimary: onRetry ?? () => context.go('/home'),
+      primaryBusy: _busy,
+      onPrimary: _handleRetry,
       secondaryLabel: 'Cancel',
       onSecondary: () =>
           context.canPop() ? context.pop() : context.go('/home'),
@@ -341,38 +530,123 @@ class SystemRetryScreen extends StatelessWidget {
 }
 
 /// #278 Force Update Screen
-class ForceUpdateScreen extends StatelessWidget {
-  const ForceUpdateScreen({super.key});
+class ForceUpdateScreen extends StatefulWidget {
+  const ForceUpdateScreen({super.key, this.repository});
+  final SystemStatusRepository? repository;
+
+  @override
+  State<ForceUpdateScreen> createState() => _ForceUpdateScreenState();
+}
+
+class _ForceUpdateScreenState extends State<ForceUpdateScreen> {
+  late final SystemStatusRepository _repo =
+      widget.repository ?? SystemStatusRepository();
+
+  Future<void> _launchUpdate(SystemStatus status) async {
+    final url = status.platformUpdateUrl;
+    if (url == null) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Update to v${status.minRequiredVersion} from your app store.',
+          ),
+        ),
+      );
+      return;
+    }
+    final uri = Uri.tryParse(url);
+    if (uri == null || !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not open the update link.')),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    return _SystemStateScaffold(
-      icon: Icons.system_update_rounded,
-      title: 'Update Required',
-      message:
-          'A newer version of Postgram is required to continue using all features safely.',
-      primaryLabel: 'Update Now',
-      onPrimary: () => context.go('/home'),
+    return StreamBuilder<SystemStatus>(
+      initialData: const SystemStatus(),
+      stream: _repo.streamStatus(),
+      builder: (context, snapshot) {
+        final status = snapshot.data ?? const SystemStatus();
+        final releaseText = status.releaseNotes.isNotEmpty
+            ? '\n\n${status.releaseNotes}'
+            : '';
+        return _SystemStateScaffold(
+          icon: Icons.system_update_rounded,
+          title: 'Update Required',
+          message:
+              'Postgram v${status.minRequiredVersion} or newer is required to continue safely.$releaseText',
+          primaryLabel: 'Update Now',
+          onPrimary: () => _launchUpdate(status),
+          secondaryLabel: 'Check Service Status',
+          onSecondary: () => context.push('/system/status'),
+        );
+      },
     );
   }
 }
 
 /// #279 App Update Available Screen
-class AppUpdateAvailableScreen extends StatelessWidget {
-  const AppUpdateAvailableScreen({super.key});
+class AppUpdateAvailableScreen extends StatefulWidget {
+  const AppUpdateAvailableScreen({super.key, this.repository});
+  final SystemStatusRepository? repository;
+
+  @override
+  State<AppUpdateAvailableScreen> createState() =>
+      _AppUpdateAvailableScreenState();
+}
+
+class _AppUpdateAvailableScreenState extends State<AppUpdateAvailableScreen> {
+  late final SystemStatusRepository _repo =
+      widget.repository ?? SystemStatusRepository();
+
+  Future<void> _launchUpdate(SystemStatus status) async {
+    final url = status.platformUpdateUrl;
+    if (url == null) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Postgram v${status.latestVersion} is available in your app store.',
+          ),
+        ),
+      );
+      return;
+    }
+    final uri = Uri.tryParse(url);
+    if (uri == null || !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not open the update link.')),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    return _SystemStateScaffold(
-      icon: Icons.new_releases_outlined,
-      title: 'Update Available',
-      message:
-          'A new Postgram update is available with faster media delivery and UI improvements.',
-      primaryLabel: 'Update Now',
-      onPrimary: () => context.go('/home'),
-      secondaryLabel: 'Later',
-      onSecondary: () =>
-          context.canPop() ? context.pop() : context.go('/home'),
+    return StreamBuilder<SystemStatus>(
+      initialData: const SystemStatus(),
+      stream: _repo.streamStatus(),
+      builder: (context, snapshot) {
+        final status = snapshot.data ?? const SystemStatus();
+        final notes = status.releaseNotes.isNotEmpty
+            ? '\n\n${status.releaseNotes}'
+            : '';
+        return _SystemStateScaffold(
+          icon: Icons.new_releases_outlined,
+          title: 'Update Available (v${status.latestVersion})',
+          message:
+              'A new Postgram update is available with faster media delivery and UI improvements.$notes',
+          primaryLabel: 'Update Now',
+          onPrimary: () => _launchUpdate(status),
+          secondaryLabel: 'Later',
+          onSecondary: () =>
+              context.canPop() ? context.pop() : context.go('/home'),
+        );
+      },
     );
   }
 }
@@ -406,6 +680,14 @@ class SystemPermissionScreen extends StatefulWidget {
 
 class _SystemPermissionScreenState extends State<SystemPermissionScreen> {
   String? _statusText;
+  bool _permanentlyDenied = false;
+  bool _granted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkCurrent();
+  }
 
   ({IconData icon, String title, String message, Permission? permission})
       get _meta {
@@ -414,14 +696,16 @@ class _SystemPermissionScreenState extends State<SystemPermissionScreen> {
         return (
           icon: Icons.camera_alt_outlined,
           title: 'Camera Access',
-          message: 'Allow camera access to capture photos, stories, reels, and join video calls.',
+          message:
+              'Allow camera access to capture photos, stories, reels, and join video calls.',
           permission: Permission.camera,
         );
       case 'microphone':
         return (
           icon: Icons.mic_none_rounded,
           title: 'Microphone Access',
-          message: 'Allow microphone access to record voice notes and join voice or video calls.',
+          message:
+              'Allow microphone access to record voice notes and join voice or video calls.',
           permission: Permission.microphone,
         );
       case 'notification':
@@ -429,16 +713,39 @@ class _SystemPermissionScreenState extends State<SystemPermissionScreen> {
         return (
           icon: Icons.notifications_active_outlined,
           title: 'Notification Access',
-          message: 'Enable notifications for messages, mentions, live streams, and incoming calls.',
+          message:
+              'Enable notifications for messages, mentions, live streams, and incoming calls.',
           permission: Permission.notification,
         );
       default:
         return (
           icon: Icons.folder_open_rounded,
           title: 'Storage & Media Access',
-          message: 'Allow media access so you can share photos and videos from your library.',
+          message:
+              'Allow media access so you can share photos and videos from your library.',
           permission: Permission.photos,
         );
+    }
+  }
+
+  Future<void> _checkCurrent() async {
+    if (kIsWeb) return;
+    final permission = _meta.permission;
+    if (permission == null) return;
+    try {
+      final status = await permission.status;
+      if (!mounted) return;
+      setState(() {
+        _granted = status.isGranted;
+        _permanentlyDenied = status.isPermanentlyDenied;
+        if (_granted) {
+          _statusText = 'Permission already granted!';
+        } else if (_permanentlyDenied) {
+          _statusText = 'Permanently denied. Enable it in system settings.';
+        }
+      });
+    } catch (_) {
+      // Platform may not support checking this permission.
     }
   }
 
@@ -447,15 +754,29 @@ class _SystemPermissionScreenState extends State<SystemPermissionScreen> {
       setState(() => _statusText = 'Managed by your browser permissions.');
       return;
     }
+    if (_permanentlyDenied) {
+      await openAppSettings();
+      return;
+    }
+    if (_granted) {
+      if (context.canPop()) {
+        context.pop(true);
+      } else {
+        context.go('/home');
+      }
+      return;
+    }
     final permission = _meta.permission;
     if (permission == null) return;
     final status = await permission.request();
     if (!mounted) return;
     setState(() {
+      _granted = status.isGranted;
+      _permanentlyDenied = status.isPermanentlyDenied;
       _statusText = status.isGranted
           ? 'Permission granted!'
           : status.isPermanentlyDenied
-              ? 'Permanently denied. Enable in system settings.'
+              ? 'Permanently denied. Enable it in system settings.'
               : 'Permission status: ${status.name}';
     });
   }
@@ -467,7 +788,11 @@ class _SystemPermissionScreenState extends State<SystemPermissionScreen> {
       icon: meta.icon,
       title: meta.title,
       message: _statusText ?? meta.message,
-      primaryLabel: 'Allow Access',
+      primaryLabel: _permanentlyDenied
+          ? 'Open App Settings'
+          : _granted
+              ? 'Continue'
+              : 'Allow Access',
       onPrimary: _request,
       secondaryLabel: 'Not Now',
       onSecondary: () =>
@@ -483,9 +808,7 @@ class DeepLinkScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final resolved = (target != null && target!.startsWith('/'))
-        ? target!
-        : '/home';
+    final resolved = SystemStatusRepository.resolveDeepLink(target);
     return _SystemStateScaffold(
       icon: Icons.link_rounded,
       title: 'Opening Shared Link',
@@ -499,61 +822,123 @@ class DeepLinkScreen extends StatelessWidget {
 }
 
 /// #286 Service Status Screen
-class ServiceStatusScreen extends StatelessWidget {
+class ServiceStatusScreen extends StatefulWidget {
   const ServiceStatusScreen({super.key, this.repository});
   final SystemStatusRepository? repository;
 
   @override
+  State<ServiceStatusScreen> createState() => _ServiceStatusScreenState();
+}
+
+class _ServiceStatusScreenState extends State<ServiceStatusScreen> {
+  late final SystemStatusRepository _repo =
+      widget.repository ?? SystemStatusRepository();
+
+  Future<void> _refresh() async {
+    await _repo.fetchStatusOnce();
+    if (mounted) setState(() {});
+  }
+
+  @override
   Widget build(BuildContext context) {
     final palette = context.palette;
-    Stream<SystemStatus> stream;
-    try {
-      stream = (repository ?? SystemStatusRepository()).streamStatus();
-    } catch (_) {
-      stream = Stream.value(const SystemStatus());
-    }
 
     return Scaffold(
-      appBar: AppBar(title: const AppBarTitleWithLogo(child: Text('Service Status'))),
+      appBar: AppBar(
+        title: const AppBarTitleWithLogo(child: Text('Service Status')),
+      ),
       body: StreamBuilder<SystemStatus>(
         initialData: const SystemStatus(),
-        stream: stream,
+        stream: _repo.streamStatus(),
         builder: (context, snapshot) {
-          final entries =
-              (snapshot.data ?? const SystemStatus()).services.entries.toList();
-          return ListView.separated(
-            padding: const EdgeInsets.all(16),
-            itemCount: entries.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 10),
-            itemBuilder: (context, index) {
-              final entry = entries[index];
-              final isIssue = entry.value.toLowerCase().contains('down') ||
-                  entry.value.toLowerCase().contains('degraded');
-              final dotColor = isIssue ? palette.caution : palette.positive;
-              return DepthCard(
-                child: Row(
-                  children: [
-                    LivePulseIndicator(color: dotColor, size: 10),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        entry.key,
-                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                              fontWeight: FontWeight.w600,
+          final status = snapshot.data ?? const SystemStatus();
+          final entries = status.services.entries.toList();
+          final overallOk = !status.maintenanceMode && !status.hasDegradedService;
+          final overallColor =
+              overallOk ? palette.positive : palette.caution;
+
+          return RefreshIndicator(
+            onRefresh: _refresh,
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                DepthCard(
+                  child: Row(
+                    children: [
+                      LivePulseIndicator(color: overallColor, size: 12),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              status.maintenanceMode
+                                  ? 'Scheduled Maintenance'
+                                  : overallOk
+                                      ? 'All Systems Operational'
+                                      : 'Partial Service Disruption',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleMedium
+                                  ?.copyWith(fontWeight: FontWeight.w700),
                             ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Latest version: v${status.latestVersion} • Min required: v${status.minRequiredVersion}',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodySmall
+                                  ?.copyWith(color: palette.textSecondary),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    Text(
-                      entry.value,
-                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                            color: dotColor,
-                            fontWeight: FontWeight.w600,
-                          ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              );
-            },
+                const SizedBox(height: 12),
+                for (var i = 0; i < entries.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 10),
+                  Builder(builder: (context) {
+                    final entry = entries[i];
+                    final low = entry.value.toLowerCase();
+                    final isIssue = low.contains('down') ||
+                        low.contains('degraded') ||
+                        low.contains('outage') ||
+                        low.contains('maintenance');
+                    final dotColor =
+                        isIssue ? palette.caution : palette.positive;
+                    return DepthCard(
+                      child: Row(
+                        children: [
+                          LivePulseIndicator(color: dotColor, size: 10),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              entry.key,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleSmall
+                                  ?.copyWith(fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                          Text(
+                            entry.value,
+                            style: Theme.of(context)
+                                .textTheme
+                                .labelMedium
+                                ?.copyWith(
+                                  color: dotColor,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+                ],
+              ],
+            ),
           );
         },
       ),

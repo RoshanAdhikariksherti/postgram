@@ -40,7 +40,13 @@ class CustomButton extends StatelessWidget {
             Icon(icon, size: 18, color: iconColor),
             const SizedBox(width: 8),
           ],
-          Flexible(child: child),
+          Flexible(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.center,
+              child: child,
+            ),
+          ),
         ],
       );
     }

@@ -9,10 +9,17 @@ import 'package:postgram/core/theme/design_tokens.dart';
 import 'package:postgram/core/theme/theme_provider.dart';
 import 'package:postgram/core/widgets/responsive_layout.dart';
 import 'package:postgram/core/widgets/avatar_widget.dart';
+import 'package:postgram/features/feed/widgets/notification_bell.dart';
+import 'package:postgram/features/notifications/repositories/notification_repository.dart';
 import 'package:postgram/features/authentication/repositories/auth_repository.dart';
+import 'package:postgram/features/messaging/repositories/chat_repository.dart';
 import 'package:postgram/features/profiles/repositories/profile_repository.dart';
 import 'package:postgram/features/sessions_management/repositories/sessions_repository.dart';
 import 'package:postgram/features/settings/providers/settings_providers.dart';
+import 'package:postgram/features/discovery/models/user_suggestion_model.dart';
+import 'package:postgram/features/followers/providers/following_provider.dart';
+import 'package:postgram/features/trending/models/trending_topic_model.dart';
+import 'package:postgram/features/trending/repositories/trending_repository.dart';
 import 'package:postgram/shared/models/user_profile.dart';
 
 final _currentSessionRevokedProvider = StreamProvider.autoDispose<bool>((ref) {
@@ -47,6 +54,7 @@ class ResponsiveShell extends ConsumerWidget {
     if (loc.startsWith('/communities')) return NavDestination.communities;
     if (loc.startsWith('/stories')) return NavDestination.stories;
     if (loc.startsWith('/market')) return NavDestination.market;
+    if (loc.startsWith('/shops')) return NavDestination.shop;
     if (loc.startsWith('/live')) return NavDestination.live;
     if (loc.startsWith('/reels')) return NavDestination.reels;
     if (loc.startsWith('/create-post')) return NavDestination.create;
@@ -93,6 +101,7 @@ class ResponsiveShell extends ConsumerWidget {
           '/communities',
           '/stories',
           '/market',
+          '/shops',
         };
         final isProfileRoot =
             path.startsWith('/profile/') && path.split('/').length == 3;
@@ -128,6 +137,7 @@ enum NavDestination {
   communities,
   stories,
   market,
+  shop,
   live,
   profile,
   settings,
@@ -142,15 +152,30 @@ class _MobileShell extends ConsumerWidget {
 
   bool _shouldShowBottomNav(BuildContext context, WidgetRef ref) {
     final path = GoRouterState.of(context).uri.path;
-    if (path == '/' ||
-        path == '/home' ||
-        path == '/reels' ||
-        path == '/live' ||
-        path == '/channels' ||
-        path == '/messaging' ||
-        path == '/profile' ||
-        path == '/settings' ||
-        path == '/profile/settings') {
+    const primaryDestinations = {
+      '/',
+      '/home',
+      '/reels',
+      '/live',
+      '/channels',
+      '/messaging',
+      '/profile',
+      '/settings',
+      '/profile/settings',
+      // Shell destinations that used to be standalone screens with their own
+      // mobile bottom bar. They now share the shell nav so desktop/tablet get
+      // the sidebar/rail and mobile keeps a single bottom bar.
+      '/search',
+      '/bookmarks',
+      '/trending',
+      '/notifications',
+      '/groups',
+      '/communities',
+    };
+    if (primaryDestinations.contains(path)) {
+      return true;
+    }
+    if (path.startsWith('/communities/topic/')) {
       return true;
     }
     final uid = ref.read(authRepositoryProvider).currentUser?.uid;
@@ -168,6 +193,7 @@ class _MobileShell extends ConsumerWidget {
       bottomNavigationBar: showNav
           ? PostgramNavBar(
               activeIndex: _mobileIndex(active),
+              messagesBadge: ref.watch(totalUnreadMessagesProvider),
               onSelected: (i) => _goMobile(context, i, ref),
             )
           : null,
@@ -222,6 +248,8 @@ class _TabletShell extends ConsumerWidget {
       String label, {
       String? route,
       Widget? leading,
+      bool showUnreadBadge = false,
+      bool showMessagesBadge = false,
     }) {
       final selected = active == d;
       return Expanded(
@@ -248,11 +276,70 @@ class _TabletShell extends ConsumerWidget {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   leading ??
-                      Icon(
-                        selected ? filled : outlined,
-                        size: 26,
-                        color: selected ? cs.primary : cs.onSurfaceVariant,
-                      ),
+                      (showUnreadBadge
+                          ? NotificationBell(
+                              onPressed: () => context.go('/notifications'),
+                              asButton: false,
+                              compactBadge: true,
+                              iconSize: 26,
+                              iconColor:
+                                  selected ? cs.primary : cs.onSurfaceVariant,
+                            )
+                          : Stack(
+                              clipBehavior: Clip.none,
+                              children: [
+                                Icon(
+                                  selected ? filled : outlined,
+                                  size: 26,
+                                  color: selected
+                                      ? cs.primary
+                                      : cs.onSurfaceVariant,
+                                ),
+                                if (showMessagesBadge)
+                                  Positioned(
+                                    right: -6,
+                                    top: -4,
+                                    child: Consumer(
+                                      builder: (context, ref, _) {
+                                        final unread = ref.watch(
+                                          totalUnreadMessagesProvider,
+                                        );
+                                        if (unread <= 0) {
+                                          return const SizedBox.shrink();
+                                        }
+                                        return Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 4,
+                                            vertical: 1,
+                                          ),
+                                          constraints: const BoxConstraints(
+                                            minWidth: 15,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: cs.error,
+                                            borderRadius:
+                                                BorderRadius.circular(9),
+                                            border: Border.all(
+                                              color: cs.surface,
+                                              width: 1.5,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            unread > 99 ? '99+' : '$unread',
+                                            textAlign: TextAlign.center,
+                                            style: TextStyle(
+                                              color: cs.onError,
+                                              fontSize: 9,
+                                              height: 1.1,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                  ),
+                              ],
+                            )),
                   const SizedBox(height: 2),
                   Text(
                     label,
@@ -334,12 +421,14 @@ class _TabletShell extends ConsumerWidget {
                     Icons.notifications_outlined,
                     Icons.notifications_rounded,
                     'Alerts',
+                    showUnreadBadge: true,
                   ),
                   railIcon(
                     NavDestination.messages,
                     Icons.mail_outline_rounded,
                     Icons.mail_rounded,
                     'Chats',
+                    showMessagesBadge: true,
                   ),
                   railIcon(
                     NavDestination.bookmarks,
@@ -436,8 +525,10 @@ class _Sidebar extends ConsumerWidget {
       NavDestination d,
       IconData outlined,
       IconData filled,
-      String label,
-    ) {
+      String label, {
+      bool showUnreadBadge = false,
+      bool showMessagesBadge = false,
+    }) {
       final selected = active == d;
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 2),
@@ -457,6 +548,7 @@ class _Sidebar extends ConsumerWidget {
               NavDestination.channels => '/channels',
               NavDestination.communities => '/communities',
               NavDestination.market => '/market',
+              NavDestination.shop => '/shops',
               NavDestination.live => '/live',
               NavDestination.profile => _profileRoute(ref),
               NavDestination.settings => '/settings',
@@ -488,6 +580,63 @@ class _Sidebar extends ConsumerWidget {
                       ),
                     ),
                   ),
+                  if (showUnreadBadge)
+                    Consumer(
+                      builder: (context, ref, _) {
+                        final unread =
+                            ref.watch(unreadNotificationCountProvider)
+                                .valueOrNull ??
+                            0;
+                        if (unread <= 0) return const SizedBox.shrink();
+                        return Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: cs.error,
+                            borderRadius: BorderRadius.circular(
+                              DesignTokens.radiusFull,
+                            ),
+                          ),
+                          child: Text(
+                            unread > 99 ? '99+' : '$unread',
+                            style: TextStyle(
+                              color: cs.onError,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  if (showMessagesBadge)
+                    Consumer(
+                      builder: (context, ref, _) {
+                        final unread = ref.watch(totalUnreadMessagesProvider);
+                        if (unread <= 0) return const SizedBox.shrink();
+                        return Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: cs.error,
+                            borderRadius: BorderRadius.circular(
+                              DesignTokens.radiusFull,
+                            ),
+                          ),
+                          child: Text(
+                            unread > 99 ? '99+' : '$unread',
+                            style: TextStyle(
+                              color: cs.onError,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
                 ],
               ),
             ),
@@ -495,6 +644,24 @@ class _Sidebar extends ConsumerWidget {
         ),
       );
     }
+
+    Widget section(String title) => Padding(
+      padding: const EdgeInsets.fromLTRB(
+        DesignTokens.space4,
+        DesignTokens.space4,
+        DesignTokens.space4,
+        DesignTokens.space2,
+      ),
+      child: Text(
+        title.toUpperCase(),
+        style: TextStyle(
+          fontSize: 11.5,
+          fontWeight: FontWeight.w800,
+          letterSpacing: 0.6,
+          color: cs.onSurfaceVariant,
+        ),
+      ),
+    );
 
     return Container(
       width: DesignTokens.sidebarWidth,
@@ -582,12 +749,14 @@ class _Sidebar extends ConsumerWidget {
                     Icons.notifications_outlined,
                     Icons.notifications_rounded,
                     'Notifications',
+                    showUnreadBadge: true,
                   ),
                   nav(
                     NavDestination.messages,
                     Icons.mail_outline_rounded,
                     Icons.mail_rounded,
                     'Messages',
+                    showMessagesBadge: true,
                   ),
                   nav(
                     NavDestination.bookmarks,
@@ -607,11 +776,13 @@ class _Sidebar extends ConsumerWidget {
                     Icons.podcasts_rounded,
                     'Channels',
                   ),
+                  const Divider(height: DesignTokens.space6),
+                  section('Business'),
                   nav(
-                    NavDestination.communities,
-                    Icons.diversity_3_outlined,
-                    Icons.diversity_3_rounded,
-                    'Communities',
+                    NavDestination.shop,
+                    Icons.shopping_bag_outlined,
+                    Icons.shopping_bag_rounded,
+                    'Shop',
                   ),
                   nav(
                     NavDestination.market,
@@ -619,6 +790,13 @@ class _Sidebar extends ConsumerWidget {
                     Icons.storefront_rounded,
                     'Market',
                   ),
+                  nav(
+                    NavDestination.communities,
+                    Icons.diversity_3_outlined,
+                    Icons.diversity_3_rounded,
+                    'Communities',
+                  ),
+                  const Divider(height: DesignTokens.space6),
                   nav(
                     NavDestination.profile,
                     Icons.person_outline_rounded,
@@ -720,11 +898,16 @@ class _UserCard extends StatelessWidget {
 }
 
 // ═════════════════════════ RIGHT DISCOVERY PANEL ════════════════════════
-class _DiscoveryPanel extends StatelessWidget {
+final _panelTrendingTopicsProvider =
+    FutureProvider.autoDispose<List<TrendingTopic>>((ref) {
+  return ref.watch(trendingRepositoryProvider).fetchTrendingTopics(limit: 4);
+});
+
+class _DiscoveryPanel extends ConsumerWidget {
   const _DiscoveryPanel();
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
 
@@ -761,27 +944,71 @@ class _DiscoveryPanel extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Trending Topics', style: theme.textTheme.titleMedium),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Trending Topics',
+                            style: theme.textTheme.titleMedium,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Refresh',
+                          icon: Icon(
+                            Icons.refresh_rounded,
+                            size: 18,
+                            color: cs.onSurfaceVariant,
+                          ),
+                          onPressed: () =>
+                              ref.invalidate(_panelTrendingTopicsProvider),
+                        ),
+                      ],
+                    ),
                     const SizedBox(height: DesignTokens.space3),
-                    _trendingItem(
-                      context,
-                      'Flutter',
-                      'Technology · 45.2K posts',
-                    ),
-                    _trendingItem(
-                      context,
-                      'WebRTC',
-                      'Technology · 18.9K posts',
-                    ),
-                    _trendingItem(
-                      context,
-                      'Firebase',
-                      'Technology · 32.1K posts',
-                    ),
-                    _trendingItem(
-                      context,
-                      'PostgramLaunch',
-                      'Trending · 102.4K posts',
+                    Consumer(
+                      builder: (context, ref, _) {
+                        final topicsAsync = ref.watch(
+                          _panelTrendingTopicsProvider,
+                        );
+                        return topicsAsync.when(
+                          loading: () => const Padding(
+                            padding: EdgeInsets.all(DesignTokens.space3),
+                            child: Center(
+                              child: SizedBox(
+                                height: 20,
+                                width: 20,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              ),
+                            ),
+                          ),
+                          error: (e, _) => Padding(
+                            padding: const EdgeInsets.all(DesignTokens.space2),
+                            child: Text(
+                              'Could not load trending topics',
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ),
+                          data: (topics) {
+                            if (topics.isEmpty) {
+                              return Padding(
+                                padding: const EdgeInsets.all(
+                                  DesignTokens.space2,
+                                ),
+                                child: Text(
+                                  'No trending topics right now',
+                                  style: theme.textTheme.bodySmall,
+                                ),
+                              );
+                            }
+                            return Column(
+                              children: [
+                                for (final topic in topics.take(4))
+                                  _trendingItem(context, topic),
+                              ],
+                            );
+                          },
+                        );
+                      },
                     ),
                   ],
                 ),
@@ -826,7 +1053,7 @@ class _DiscoveryPanel extends StatelessWidget {
                             return Column(
                               children: [
                                 for (final u in users.take(3))
-                                  _whoToFollow(context, u.name, u.username),
+                                  _whoToFollow(context, ref, u),
                               ],
                             );
                           },
@@ -857,22 +1084,34 @@ class _DiscoveryPanel extends StatelessWidget {
     );
   }
 
-  Widget _trendingItem(BuildContext context, String topic, String meta) {
+  Widget _trendingItem(BuildContext context, TrendingTopic topic) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: DesignTokens.space2),
       child: InkWell(
         borderRadius: BorderRadius.circular(DesignTokens.radiusSm),
-        onTap: () => context.go('/search'),
+        onTap: () => context.go(
+          '/hashtag/${Uri.encodeComponent(topic.id)}',
+        ),
         child: Row(
           children: [
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(meta, style: theme.textTheme.labelSmall),
-                  Text(topic, style: theme.textTheme.titleSmall),
+                  Text(
+                    topic.description,
+                    style: theme.textTheme.labelSmall,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  Text(
+                    topic.name,
+                    style: theme.textTheme.titleSmall,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ],
               ),
             ),
@@ -883,42 +1122,102 @@ class _DiscoveryPanel extends StatelessWidget {
     );
   }
 
-  Widget _whoToFollow(BuildContext context, String name, String handle) {
+  Widget _whoToFollow(
+    BuildContext context,
+    WidgetRef ref,
+    UserSuggestionModel user,
+  ) {
     final theme = Theme.of(context);
+    final isFollowing = ref.watch(followingUidsProvider).valueOrNull
+            ?.contains(user.id) ??
+        false;
+    final requested = ref.watch(sentFollowRequestsProvider).valueOrNull
+            ?.contains(user.id) ??
+        false;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: DesignTokens.space2),
       child: Row(
         children: [
-          AvatarWidget(name: name, radius: 18),
+          GestureDetector(
+            onTap: () => context.push(
+              '/user-profile',
+              extra: {'uid': user.id},
+            ),
+            child: AvatarWidget(
+              photoUrl: user.avatarUrl,
+              name: user.name,
+              radius: 18,
+            ),
+          ),
           const SizedBox(width: DesignTokens.space3),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  name,
-                  style: theme.textTheme.labelLarge,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                Text(
-                  '@$handle',
-                  style: theme.textTheme.bodySmall,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
+            child: GestureDetector(
+              onTap: () => context.push(
+                '/user-profile',
+                extra: {'uid': user.id},
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    user.name.isEmpty ? user.username : user.name,
+                    style: theme.textTheme.labelLarge,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  Text(
+                    '@${user.username}',
+                    style: theme.textTheme.bodySmall,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
             ),
           ),
           OutlinedButton(
-            onPressed: () => context.go('/search'),
+            onPressed: () async {
+              final notifier = ref.read(followUserProvider.notifier);
+              try {
+                if (requested) {
+                  await notifier.cancelFollowRequest(user.id);
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Follow request cancelled'),
+                      ),
+                    );
+                  }
+                } else if (isFollowing) {
+                  await notifier.unfollowUser(user.id);
+                } else {
+                  final outcome = await notifier.followUser(user.id);
+                  if (outcome == FollowOutcome.requested && context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Follow request sent')),
+                    );
+                  }
+                }
+              } catch (error) {
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text('Could not update follow: $error'),
+                  ),
+                );
+              }
+            },
             style: OutlinedButton.styleFrom(
               minimumSize: const Size(0, 36),
               padding: const EdgeInsets.symmetric(
                 horizontal: DesignTokens.space4,
               ),
             ),
-            child: const Text('Follow'),
+            child: Text(
+              requested
+                  ? 'Requested'
+                  : (isFollowing ? 'Following' : 'Follow'),
+            ),
           ),
         ],
       ),

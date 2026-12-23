@@ -2,8 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
-import 'package:postgram/core/config/app_constants.dart';
 import 'package:postgram/features/voice_calling/services/signaling_client.dart';
+import 'package:postgram/features/voice_calling/services/turn_credentials_service.dart';
 
 /// Cross-platform peer mesh for group calls. The signaling server only relays
 /// authenticated SDP/ICE messages; each participant sends media directly to
@@ -205,8 +205,9 @@ class GroupWebRTCService {
 
   Future<RTCPeerConnection> _createPeer(
       String uid, String roomId, SignalingClient signaling) async {
+    final iceServers = await TurnCredentialsService.instance.resolveIceServers();
     final connection = await createPeerConnection({
-      'iceServers': AppConstants.defaultIceServers,
+      'iceServers': iceServers,
       'sdpSemantics': 'unified-plan',
     });
     _peerConnections[uid] = connection;
@@ -258,6 +259,23 @@ class GroupWebRTCService {
     } finally {
       onRemoteStreamsChanged?.call();
     }
+  }
+
+  /// Tears down a broken peer connection but keeps its renderer, so a retry
+  /// (`connectToPeer` again) rebuilds the connection without flickering the
+  /// video tile. The new offer re-negotiates fresh ICE candidates.
+  Future<void> resetPeer(String uid) async {
+    final connection = _peerConnections.remove(uid);
+    _remoteDescriptionsSet.remove(uid);
+    _pendingCandidates.remove(uid);
+    _peerTasks.remove(uid);
+    try {
+      await connection?.close();
+      await connection?.dispose();
+    } catch (e) {
+      debugPrint('GroupWebRTC: resetPeer($uid) close error: $e');
+    }
+    onRemoteStreamsChanged?.call();
   }
 
   void toggleMicrophone() {

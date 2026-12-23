@@ -61,3 +61,47 @@ test('authenticated socket sessions negotiate, reject and clean up safely', asyn
     await new Promise(resolve => io.close(resolve));
   }
 });
+
+test('authorizer blocks unauthorized calls and multi-device accept ends other ringers', async () => {
+  const server = http.createServer();
+  const io = new Server(server);
+  const manager = new CallSignalingManager(io, async ({ callerUid, receiverUid }) => {
+    return !(callerUid === 'blocked' && receiverUid === 'bob');
+  });
+  io.on('connection', s => manager.registerSocket(s, s.handshake.auth.uid));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const sockets = [];
+  async function connect(uid) {
+    const s = client(url, { auth: { uid }, transports: ['websocket'], forceNew: true });
+    sockets.push(s); await once(s, 'connect'); return s;
+  }
+  try {
+    const blocked = await connect('blocked');
+    const alice = await connect('alice');
+    const bob1 = await connect('bob');
+    const bob2 = await connect('bob');
+
+    const failed = once(blocked, 'call:failed');
+    blocked.emit('call:initiate', { callId: 'blocked_call', receiverUid: 'bob', isVideo: false });
+    assert.equal((await failed).reason, 'Call not authorized');
+
+    const inc1 = once(bob1, 'call:incoming');
+    const inc2 = once(bob2, 'call:incoming');
+    alice.emit('call:initiate', { callId: 'multi1', receiverUid: 'bob', isVideo: true });
+    await Promise.all([inc1, inc2]);
+
+    const accepted = once(alice, 'call:accepted');
+    const otherEnded = once(bob2, 'call:ended');
+    bob1.emit('call:accept', { callId: 'multi1' });
+    await accepted;
+    assert.equal((await otherEnded).reason, 'Answered elsewhere');
+
+    const endA = once(alice, 'call:ended');
+    bob1.emit('call:end', { callId: 'multi1' });
+    await endA;
+  } finally {
+    for (const s of sockets) s.disconnect();
+    await new Promise(resolve => io.close(resolve));
+  }
+});

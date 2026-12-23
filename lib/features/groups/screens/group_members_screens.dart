@@ -399,7 +399,11 @@ class _GroupMembersScreenState extends ConsumerState<GroupMembersScreen> {
                           ? 'Invite people to join this group.'
                           : 'No member matches "$_query".',
                     )
-                  : ListView.separated(
+                  : RefreshIndicator(
+                      onRefresh: () async =>
+                          ref.invalidate(groupMembersProvider(widget.groupId)),
+                      child: ListView.separated(
+                      physics: const AlwaysScrollableScrollPhysics(),
                       padding: const EdgeInsets.symmetric(horizontal: 16),
                       itemCount: visible.length,
                       separatorBuilder: (_, __) => const SizedBox(height: 6),
@@ -500,6 +504,7 @@ class _GroupMembersScreenState extends ConsumerState<GroupMembersScreen> {
                           ),
                         );
                       },
+                    ),
                     ),
             ),
           ),
@@ -618,6 +623,7 @@ class GroupAdministratorsScreen extends ConsumerWidget {
     const purplePrimary = Color(0xFF6D28D9);
     final groupAsync = ref.watch(_groupStreamProvider2(groupId));
     final membersAsync = ref.watch(groupMembersProvider(groupId));
+    final currentUid = ref.watch(authRepositoryProvider).currentUser?.uid;
 
     final members = membersAsync.valueOrNull ?? const <GroupMemberEntry>[];
     final owner = members
@@ -668,7 +674,10 @@ class GroupAdministratorsScreen extends ConsumerWidget {
           subtitle: 'Check your connection and try again.',
           onRetry: () => ref.invalidate(groupMembersProvider(groupId)),
         ),
-        data: (group) => ListView(
+        data: (group) => RefreshIndicator(
+          onRefresh: () async => ref.invalidate(groupMembersProvider(groupId)),
+          child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           children: [
             Container(
@@ -719,7 +728,7 @@ class GroupAdministratorsScreen extends ConsumerWidget {
             const SizedBox(height: 16),
             const _AdminSectionHeader('Group owner', ''),
             if (owner != null)
-              _AdminRow(entry: owner)
+              _AdminRow(entry: owner, groupId: groupId, canDemote: false)
             else
               const SizedBox.shrink(),
             const SizedBox(height: 12),
@@ -756,7 +765,14 @@ class GroupAdministratorsScreen extends ConsumerWidget {
                 ),
               )
             else
-              for (final a in admins) _AdminRow(entry: a),
+              for (final a in admins)
+                _AdminRow(
+                  entry: a,
+                  groupId: groupId,
+                  canDemote: currentUid != null &&
+                      group?.ownerUid == currentUid &&
+                      a.uid != currentUid,
+                ),
             const SizedBox(height: 16),
             Container(
               padding: const EdgeInsets.all(12),
@@ -779,6 +795,7 @@ class GroupAdministratorsScreen extends ConsumerWidget {
             ),
             const SizedBox(height: 24),
           ],
+        ),
         ),
       ),
     );
@@ -816,13 +833,19 @@ class _AdminSectionHeader extends StatelessWidget {
   }
 }
 
-class _AdminRow extends StatelessWidget {
+class _AdminRow extends ConsumerWidget {
   final GroupMemberEntry entry;
+  final String groupId;
+  final bool canDemote;
 
-  const _AdminRow({required this.entry});
+  const _AdminRow({
+    required this.entry,
+    required this.groupId,
+    required this.canDemote,
+  });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     const purplePrimary = Color(0xFF6D28D9);
     final isOwner = entry.role == GroupMemberRole.owner;
 
@@ -891,14 +914,58 @@ class _AdminRow extends StatelessWidget {
               ],
             ),
           ),
-          IconButton(
-            icon: Icon(
-              Icons.chevron_right,
-              size: 18,
-              color: context.palette.textMuted,
+          if (canDemote)
+            PopupMenuButton<String>(
+              icon: Icon(
+                Icons.more_horiz,
+                size: 18,
+                color: context.palette.textMuted,
+              ),
+              onSelected: (value) async {
+                if (value == 'profile') {
+                  context.push('/profile/${entry.uid}');
+                } else if (value == 'demote') {
+                  try {
+                    await ref.read(groupRepositoryProvider).demoteAdmin(
+                          groupId: groupId,
+                          userUid: entry.uid,
+                        );
+                    ref.invalidate(groupMembersProvider(groupId));
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('${entry.name} removed from admins'),
+                        ),
+                      );
+                    }
+                  } catch (_) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Could not update admin role.'),
+                        ),
+                      );
+                    }
+                  }
+                }
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'profile', child: Text('View profile')),
+                PopupMenuItem(
+                  value: 'demote',
+                  child: Text('Remove admin role'),
+                ),
+              ],
+            )
+          else
+            IconButton(
+              icon: Icon(
+                Icons.chevron_right,
+                size: 18,
+                color: context.palette.textMuted,
+              ),
+              onPressed: () => context.push('/profile/${entry.uid}'),
             ),
-            onPressed: () => context.push('/profile/${entry.uid}'),
-          ),
         ],
       ),
     );

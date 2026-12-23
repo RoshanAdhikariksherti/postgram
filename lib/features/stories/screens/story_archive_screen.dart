@@ -25,6 +25,54 @@ class _StoryArchiveScreenState extends ConsumerState<StoryArchiveScreen> {
   DateTime? _selectedDay;
   String? _selectedStoryId;
   DateTime _visibleMonth = DateTime(DateTime.now().year, DateTime.now().month);
+  bool _autoArchive = true;
+  bool _sweeping = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _bootstrapArchive());
+  }
+
+  /// Loads the auto-archive preference and runs a one-time client-side sweep so
+  /// stories that already expired land in the archive instantly, without
+  /// waiting for the scheduled cleanup function (which also works where the
+  /// cron is not deployed).
+  Future<void> _bootstrapArchive() async {
+    final uid = ref.read(authRepositoryProvider).currentUser?.uid;
+    if (uid == null || uid.isEmpty) return;
+    final repo = ref.read(storiesRepositoryProvider);
+    try {
+      final enabled = await repo.getAutoArchivePreference(uid);
+      if (mounted) setState(() => _autoArchive = enabled);
+    } catch (_) {
+      // Default to archiving when the preference cannot be read.
+    }
+    setState(() => _sweeping = true);
+    try {
+      await repo.autoArchiveExpiredOwn(uid);
+    } catch (_) {
+      // The archive stream still reflects whatever the cron archived.
+    } finally {
+      if (mounted) setState(() => _sweeping = false);
+    }
+  }
+
+  Future<void> _toggleAutoArchive(bool value) async {
+    setState(() => _autoArchive = value);
+    final uid = ref.read(authRepositoryProvider).currentUser?.uid;
+    if (uid == null) return;
+    try {
+      await ref
+          .read(storiesRepositoryProvider)
+          .setAutoArchivePreference(uid, value);
+      if (value) {
+        await ref.read(storiesRepositoryProvider).autoArchiveExpiredOwn(uid);
+      }
+    } catch (_) {
+      // Preference persists best-effort; the per-story flag still applies.
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -105,6 +153,31 @@ class _StoryArchiveScreenState extends ConsumerState<StoryArchiveScreen> {
               ListView(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
                 children: [
+                  Card(
+                    margin: EdgeInsets.zero,
+                    child: SwitchListTile(
+                      contentPadding:
+                          const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                      secondary: _sweeping
+                          ? SizedBox(
+                              width: 22,
+                              height: 22,
+                              child: CircularProgressIndicator(
+                                  strokeWidth: 2, color: palette.brand),
+                            )
+                          : Icon(Icons.archive_outlined,
+                              color: palette.textSecondary),
+                      title: const Text('Auto-archive expired stories'),
+                      subtitle: Text(
+                        _autoArchive
+                            ? 'Expired stories are saved here automatically.'
+                            : 'Expired stories are deleted, not archived.',
+                      ),
+                      value: _autoArchive,
+                      onChanged: _sweeping ? null : _toggleAutoArchive,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
                   _buildFilters(),
                   if (_calendarView) ...[
                     const SizedBox(height: 18),
@@ -492,10 +565,36 @@ class _StoryArchiveScreenState extends ConsumerState<StoryArchiveScreen> {
         }),
         _action(Icons.bookmark_add_outlined, 'Highlight',
             () => _createHighlight(story.id)),
+        _action(Icons.refresh_rounded, 'Re-share',
+            () => _reshare(uid, story)),
         _action(Icons.delete_outline_rounded, 'Delete',
             () => _confirmDelete(uid, story)),
       ]),
     );
+  }
+
+  Future<void> _reshare(String uid, StoryModel story) async {
+    try {
+      await ref.read(storiesRepositoryProvider).reshareFromArchive(
+            storyId: story.id,
+            authorUid: story.authorUid,
+            currentUid: uid,
+          );
+      if (mounted) {
+        setState(() => _selectedStoryId = null);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text('Story re-shared to your active stories.')),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text('Could not re-share this archived story.')),
+        );
+      }
+    }
   }
 
   Future<void> _createHighlight(String storyId) async {

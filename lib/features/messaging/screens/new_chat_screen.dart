@@ -15,9 +15,18 @@ import 'package:postgram/shared/models/story_model.dart';
 import 'package:postgram/shared/models/user_profile.dart';
 
 class NewChatScreen extends ConsumerStatefulWidget {
-  const NewChatScreen({super.key, this.storyToShare});
+  const NewChatScreen({
+    super.key,
+    this.storyToShare,
+    this.targetUid = '',
+    this.targetName = 'Chat',
+    this.targetPhotoUrl,
+  });
 
   final StoryModel? storyToShare;
+  final String targetUid;
+  final String targetName;
+  final String? targetPhotoUrl;
 
   @override
   ConsumerState<NewChatScreen> createState() => _NewChatScreenState();
@@ -38,6 +47,30 @@ class _NewChatScreenState extends ConsumerState<NewChatScreen> {
     _suggestedUsersFuture = ref
         .read(profileRepositoryProvider)
         .getSuggestedUsers(limit: 10);
+    // When a caller (e.g. a profile's "Message" button) already knows the
+    // recipient, skip the picker and open that direct conversation directly.
+    if (widget.targetUid.isNotEmpty && widget.storyToShare == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _autoOpenTarget());
+    }
+  }
+
+  void _autoOpenTarget() {
+    if (!mounted) return;
+    final chatRepository = ref.read(chatRepositoryProvider);
+    final currentUser = ref.read(authRepositoryProvider).currentUser;
+    if (currentUser == null) return;
+    final conversationId = chatRepository.getConversationId(
+      currentUser.uid,
+      widget.targetUid,
+    );
+    context.pushReplacement(
+      '/messaging/chat/$conversationId',
+      extra: {
+        'targetUid': widget.targetUid,
+        'targetName': widget.targetName,
+        'targetPhotoUrl': widget.targetPhotoUrl,
+      },
+    );
   }
 
   @override

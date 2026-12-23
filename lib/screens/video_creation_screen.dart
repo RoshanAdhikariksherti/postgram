@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:postgram/core/widgets/app_logo.dart';
+import 'package:postgram/core/services/storage/media_compression_service.dart';
+import 'package:postgram/core/widgets/media_size_guard.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
@@ -43,6 +45,14 @@ class _VideoCreationScreenState extends State<VideoCreationScreen> {
     try {
       final XFile? picked = await _picker.pickVideo(source: source);
       if (picked == null) return;
+      if (rejectOversizedMedia(
+        context,
+        picked,
+        maxBytes: MediaSizeLimits.postMaxVideoBytes,
+        mediaLabel: 'video',
+      )) {
+        return;
+      }
       final file = await ReelVideoFileService.makeLocalCopy(picked);
       final controller = VideoPlayerController.file(file);
       try {
