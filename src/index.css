@@ -1,0 +1,176 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *, .oled, .oled *));
+
+/* Official Postgram brand palette & theme tokens preserved from lib/core/design_system/colors.dart & design_tokens.dart */
+:root {
+  --pg-brand: #6425ed;
+  --pg-brand-secondary: #713bee;
+  --pg-brand-accent: #8e54ff;
+  --pg-brand-hover: #551bcf;
+  --pg-brand-active: #4616b2;
+  --pg-brand-soft: #f1ecff;
+  --pg-brand-container: #e9e6fc;
+
+  --pg-bg: #f5f3fc;
+  --pg-surface: #ffffff;
+  --pg-surface-alt: #f3f2fa;
+  --pg-card: #ffffff;
+  --pg-elevated: #ffffff;
+  --pg-subtle: #efedf8;
+  --pg-hover: #e9e6f5;
+  --pg-border: #e6e4f0;
+  --pg-border-strong: #d6d3e6;
+
+  --pg-text: #17161d;
+  --pg-text-secondary: #5d5a6b;
+  --pg-text-muted: #8b8798;
+  --pg-text-disabled: #a7a4b1;
+
+  --pg-success: #2fbf71;
+  --pg-warning: #f2b94b;
+  --pg-error: #e5484d;
+  --pg-info: #3e9bff;
+}
+
+.dark {
+  --pg-brand-soft: #241f44;
+  --pg-brand-container: #241f44;
+
+  --pg-bg: #151426;
+  --pg-surface: #1a1926;
+  --pg-surface-alt: #181c25;
+  --pg-card: #181c25;
+  --pg-elevated: #20242f;
+  --pg-subtle: #22222e;
+  --pg-hover: #262b36;
+  --pg-border: #262b36;
+  --pg-border-strong: #3a4150;
+
+  --pg-text: #ffffff;
+  --pg-text-secondary: #9ba3b4;
+  --pg-text-muted: #6b7385;
+  --pg-text-disabled: #4a4e5c;
+}
+
+.oled {
+  --pg-brand-soft: #1a1a2e;
+  --pg-brand-container: #1a1a2e;
+
+  --pg-bg: #000000;
+  --pg-surface: #0a0a0a;
+  --pg-surface-alt: #111111;
+  --pg-card: #111111;
+  --pg-elevated: #1a1a1a;
+  --pg-subtle: #161616;
+  --pg-hover: #1f1f1f;
+  --pg-border: #262b36;
+  --pg-border-strong: #2e3440;
+
+  --pg-text: #ffffff;
+  --pg-text-secondary: #9ba3b4;
+  --pg-text-muted: #6b7385;
+  --pg-text-disabled: #4a4e5c;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    background-color: var(--pg-bg);
+    color: var(--pg-text);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  .dark body,
+  .oled body {
+    letter-spacing: 0.005em;
+  }
+
+  * {
+    border-color: var(--pg-border);
+  }
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.pg-gradient {
+  background-image: linear-gradient(135deg, var(--pg-brand), var(--pg-brand-accent));
+}
+
+.pg-story-ring {
+  background-image: linear-gradient(135deg, #405de6, #833ab4, #e1306c, #f56040, #fecc37);
+}
+
+.pg-scrollbar-hide::-webkit-scrollbar {
+  display: none;
+}
+.pg-scrollbar-hide {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes pg-heart-burst {
+  0% {
+    transform: scale(0.3);
+    opacity: 0;
+  }
+  30% {
+    transform: scale(1.25);
+    opacity: 1;
+  }
+  70% {
+    transform: scale(1.0);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scale(1.4);
+    opacity: 0;
+  }
+}
+
+.animate-heart-burst {
+  animation: pg-heart-burst 0.65s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes pg-float-up {
+  0% {
+    transform: translateY(0) scale(0.8);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-220px) scale(1.35);
+    opacity: 0;
+  }
+}
+
+.animate-float-up {
+  animation: pg-float-up 2.2s ease-out forwards;
+}
+
+@keyframes pg-gift-pop {
+  0% {
+    transform: translateX(-24px) scale(0.92);
+    opacity: 0;
+  }
+  15% {
+    transform: translateX(0) scale(1.04);
+    opacity: 1;
+  }
+  85% {
+    transform: translateX(0) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(16px) scale(0.95);
+    opacity: 0;
+  }
+}
+
+.animate-gift-pop {
+  animation: pg-gift-pop 3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
